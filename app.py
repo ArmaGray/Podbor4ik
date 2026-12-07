@@ -15,13 +15,18 @@ logging.basicConfig(level=logging.INFO)
 BOT_TOKEN = "9092859378:AAGPqSEUtmrVcIe4xv5rf7LjBGPtP79X8Yo"
 OPENROUTER_API_KEY = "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"
 
+OR_HOST = "openrouter.ai"
+OR_PATH = "/api/v1/chat/completions"
+OR_URL = "https://" + OR_HOST + OR_PATH
+
+TG_PREFIX = "https://t.me/"
+
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
 async def get_emojis_from_ai(session: ClientSession, image_bytes: bytes) -> tuple[list[str], str]:
     try:
         b64_img = base64.b64encode(image_bytes).decode("utf-8")
-        url = "https://openrouter.ai/api/v1/chat/completions"
         headers = {
             "Authorization": f"Bearer {OPENROUTER_API_KEY}",
             "Content-Type": "application/json"
@@ -48,10 +53,10 @@ async def get_emojis_from_ai(session: ClientSession, image_bytes: bytes) -> tupl
                 }
             ]
         }
-        async with session.post(url, json=payload, headers=headers, timeout=20) as resp:
+        async with session.post(OR_URL, json=payload, headers=headers, timeout=25) as resp:
             if resp.status != 200:
                 err_text = await resp.text()
-                return ["😀"], f"HTTP {resp.status}: {err_text[:120]}"
+                return ["😀"], f"HTTP {resp.status}: {err_text[:150]}"
             data = await resp.json()
             text = data["choices"][0]["message"]["content"].strip()
             seen = set()
@@ -112,8 +117,8 @@ async def clone_pack(message: Message):
 
             if idx == 1 and ai_err:
                 await status_msg.edit_text(
-                    f"❌ Ошибка ключа OpenRouter:\n`{ai_err}`\n\n"
-                    "Проверьте правильность OPENROUTER_API_KEY в коде!"
+                    f"❌ Ошибка OpenRouter API:\n`{ai_err}`\n\n"
+                    "Пришлите текст этой ошибки в чат, чтобы мы поправили модель или ключ."
                 )
                 return
 
@@ -183,8 +188,9 @@ async def clone_pack(message: Message):
 
         prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
         warn_text = f"\n\n⚠️ Предупреждение ИИ: {first_ai_error[:150]}" if first_ai_error else ""
+        pack_link = f"{TG_PREFIX}{prefix}/{new_pack_name}"
         await status_msg.edit_text(
-            f"✅ Готово! Клон пака создан ({total} шт.):\nhttps://t.me/{prefix}/{new_pack_name}{warn_text}"
+            f"✅ Готово! Клон пака создан ({total} шт.):\n{pack_link}{warn_text}"
         )
 
     except Exception as e:
