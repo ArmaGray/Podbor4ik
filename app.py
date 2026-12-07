@@ -1,91 +1,211 @@
 import asyncio
-import base64
 import logging
 import os
 import re
 import time
-from io import BytesIO
-from PIL import Image
-from aiohttp import web, ClientSession
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramRetryAfter
-from aiogram.types import Message, InputSticker
+from aiogram.types import InputSticker, Message
+from aiohttp import ClientSession, web
 
 logging.basicConfig(level=logging.INFO)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-GROQ_API_KEY = (
-    os.environ.get("GROQ_API_KEY")
-    or os.environ.get("OPENROUTER_API_KEY")
-    or ""
-).strip()
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip() or os.environ.get("OPENROUTER_API_KEY", "").strip()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-GROQ_URL = "https://" + "api.groq.com" + "/openai/v1/chat/completions"
+# Расширенная локальная база синонимов для эмоций, жестов, сердец, животных и предметов
+EMOJI_MAP = {
+    "😀": "😀😃😄😁😆😊☺️🙂😉😍🥰",
+    "😃": "😃😄😁😆😀😊☺️🙂😉🥳🎉",
+    "😄": "😄😁😆😀😃😊☺️🙂😂🤣",
+    "😁": "😁😆😄😃😀😊😉😎🥳✨",
+    "😆": "😆😂🤣😁😄😃😜😝🤪😹",
+    "😂": "😂🤣😆😹😭😅😄😁😜🤪",
+    "🤣": "🤣😂😆😹😭😅🤪😝😜💀",
+    "😊": "😊☺️🙂🥰😍🤗😌💖✨🌸",
+    "😇": "😇😊☺️🥰🙏✨🕊️💫🤍💖",
+    "🙂": "🙂😊☺️😉😌🙃😐😶✨👍",
+    "🙃": "🙃🙂😉😜🤪😝😏🤡🥴🤷",
+    "😉": "😉😏😜😘🥰😊🙂😎✨💫",
+    "😌": "😌😊☺️😴💤🧘🌿☕✨🤍",
+    "😍": "😍🥰😘❤️💖💕💘💓💗💞",
+    "🥰": "🥰😍😘❤️💖💕🤗🌸✨💓",
+    "😘": "😘😗😙😚🥰😍❤️💋💖💕",
+    "😋": "😋😛😝😜🤤🍔🍕🍰🍓🍩",
+    "😛": "😛😜😝🤪😋😂🤣😹🤡🎉",
+    "😜": "😜🤪😝😛😉😂🤣🥳🎉✨",
+    "🤪": "🤪😜😝😛😂🤣🤡🥴🎉🔥",
+    "😝": "😝😜🤪😛😆😂🤣😹🙈💥",
+    "🤑": "🤑💰💵💸💎💳🏦📈👑✨",
+    "🤗": "🤗🥰😊☺️❤️💖💕🤝✨🌸",
+    "🤭": "🤭🤫🫢😊😉😂🙊🙈✨💖",
+    "🤫": "🤫🤭🤐😶😶‍🌫️🕵️👀👀✨🌙",
+    "🤔": "🤔🧐🤨💭💡❓🤷👀🧠📚",
+    "🤐": "🤐🤫😶😐😑🔒🙊🙅‍♂️🚫",
+    "🤨": "🤨🧐🤔😒🙄😒👀❓🤷‍♂️😏",
+    "😐": "😐😑😶🙄😒😕🤷‍♂️🤷‍♀️💤",
+    "😑": "😑😐😶🙄😒😴🥱😩🤷‍♂️",
+    "😶": "😶😐😑😶‍🌫️🤫🤐👀👻💨",
+    "😏": "😏😉😎😒😌😈🔥✨💋💅",
+    "😒": "😒🙄😑😐😔😞😤🤦‍♂️🤦‍♀️",
+    "🙄": "🙄😒😑😐🤦‍♀️🤦‍♂️😩😤🤷",
+    "😬": "😬😅😰😨😱🫣😖😣💦",
+    "😮‍💨": "😮‍💨😩😫😪😔😓💨🌬️😤",
+    "🤥": "🤥🤡🤥🙄😒🤭🤥🤥🤥",
+    "😔": "😔😞😟😢😭💔🥺🙁☹️",
+    "😪": "😪😴🥱💤🛌🌙✨😩😫",
+    "🤤": "🤤😋😍🍔🍕🍣🍰🍫🍩",
+    "😴": "😴💤😪🥱🛌🌙⭐🌃🧸",
+    "😷": "😷🤒🤕🤢🤮🤧🥵🥶🏥💊",
+    "🤒": "🤒😷🤕🥵🥶🤢🤧🏥💊🛏️",
+    "🤕": "🤕🤒😷😵‍💫💥🩹🏥😢😣",
+    "🤢": "🤢🤮🤒😷😵‍💫🥴💩🗑️🦠",
+    "🤮": "🤮🤢🤒😷😵‍💫🥴💩🗑️🦠",
+    "🤧": "🤧😷🤒🥶🤧🤧🤧🧻🤧",
+    "🥵": "🥵🔥☀️🌡️💦😓😫🌞🌶️",
+    "🥶": "🥶❄️☃️⛄🧊🌡️💨😱😨",
+    "🥴": "🥴😵‍💫🤪😵🍺🍷🍸🍹🥂",
+    "😵": "😵😵‍💫🤯😱😨💥⚡💫",
+    "🤯": "🤯😱😲😮💥🔥⚡🧠💫",
+    "🤠": "🤠🐴🐎🌵🏜️👢🎸🔥😎",
+    "🥳": "🥳🎉🎊🎈🎂🎁🥂🍾✨💃",
+    "🥸": "🥸🕵️🕶️🥸🧐🤔👀🤭",
+    "😎": "😎🔥✨🕶️💯👑💪🚀⚡",
+    "🤓": "🤓🧐📚💻🧠✏️🔬🎓💡",
+    "🧐": "🧐🤔🤨🤓🔍👀📚💡❓",
+    "😕": "😕😟🙁☹️😔🥺🤔🤷‍♂️🤷‍♀️",
+    "😟": "😟😕🙁☹️😔😢🥺😰😨",
+    "🙁": "🙁☹️😕😟😔🥺😢💔😞",
+    "☹️": "☹️🙁😕😟😔😢😭💔🥺",
+    "😮": "😮😲😯😲😱🤯👀❗❓",
+    "😯": "😯😮😲😳👀❗❓🤔",
+    "😲": "😲😮😯😱🤯😳👀❗💥",
+    "😳": "😳🫣🙈😱😲😍🥰💓😳",
+    "🥺": "🥺😢😭💔🙏❤️💕🥹😞",
+    "🥹": "🥹🥺😭😢❤️💖🙏✨🥰",
+    "😦": "😦😧😨😰😱😮😯😟",
+    "😧": "😧😦😨😰😱😮😲😟",
+    "😨": "😨😰😱😧😦😭😱💦⚡",
+    "😰": "😰😨😱😓💦😬😖😣",
+    "😥": "😥😢😓😔😟🥺😭💔",
+    "😢": "😢😭🥺🥹💔😔😞😿💧",
+    "😭": "😭😢🥺🥹💔😫😩😿💦",
+    "😱": "😱😨😰🤯😲🙀💥⚡💀",
+    "😖": "😖😣😫😩😤😠😡💢💦",
+    "😣": "😣😖😫😩😤😠😡💢💦",
+    "😞": "😞😔😟😢😭💔🥺🙁",
+    "😓": "😓😥😰💦😅😩😫😔",
+    "😩": "😩😫😭😢😤😡😠💢💤",
+    "😫": "😫😩😭😢😤😡😠💢💤",
+    "🥱": "🥱😴😪💤🛌🌙😩😫",
+    "😤": "😤😡😠🤬💢🔥💥👊⚡",
+    "😡": "😡😠🤬😤💢🔥💥👿💀",
+    "😠": "😠😡🤬😤💢🔥💥👿",
+    "🤬": "🤬😡😠😤💢🔥💥👿💀",
+    "😈": "😈👿😏🔥💜🖤⚡💥👑",
+    "👿": "👿😈😡😠🤬🔥🖤💜💥",
+    "💀": "💀☠️👻😂🤣😭😱🔥🖤",
+    "💩": "💩🤢🤮🤡😂🤣🗑️💨",
+    "🤡": "🤡😂🤣🤪😜🙃🎭🎪",
+    "👻": "👻💀🎃😱😨👽👾✨",
+    "👽": "👽🛸👾🚀🌌✨👻🤖",
+    "🤖": "🤖👾💻⚙️⚡🔋🚀🧠",
+    "😺": "😺😸😹😻😼😽🙀😿😾",
+    "😸": "😸😺😹😻😄😁😆😊",
+    "😹": "😹😂🤣😆😸😺😭😜",
+    "😻": "😻😍🥰❤️💖💕😺😽",
+    "😼": "😼😏😉😎😈😺🔥✨",
+    "😽": "😽😘😗😙😚🥰😻❤️",
+    "🙀": "🙀😱😨😰🤯😲👻💥",
+    "😿": "😿😢😭🥺💔😔😺💧",
+    "😾": "😾😡😠😤💢👿😺🔥",
+    "❤️": "❤️💖💕💘💓💗💞💝🧡💛",
+    "🧡": "🧡❤️💛💖💕🔥✨🥰😍",
+    "💛": "💛❤️🧡💚💙💜✨🌟🥰",
+    "💚": "💚❤️💛💙💜🌿🍀✨🥰",
+    "💙": "💙❤️💛💚💜🩵❄️🌊✨",
+    "💜": "💜❤️💙💖💕😈✨🔮🦄",
+    "🖤": "🖤🤍🩶❤️💔💀🔥⚡✨",
+    "🤍": "🤍🖤🩶❤️💖🕊️✨❄️🌸",
+    "💔": "💔😭😢🥺😔😞❤️🖤🥀",
+    "🔥": "🔥💥⚡💯🚀😎👑✨💪",
+    "✨": "✨🌟💫⭐💖🔥🎉👑💎",
+    "👍": "👍👌✌️🤞👏🙌💪🔥💯",
+    "👎": "👎🙅‍♂️🙅‍♀️❌🚫😒😡💢",
+    "👏": "👏🙌🥳🎉👍✨🔥💯",
+    "🙌": "🙌👏🥳🎉✨🔥💪❤️",
+    "🙏": "🙏🥺❤️✨😇🤝💖🌸",
+    "💪": "💪🔥💯⚡👊🏆👑😎",
+    "🎉": "🎉🥳🎊🎈🎂🎁✨🥂🍾",
+    "💯": "💯🔥⚡💪😎👑✨👍🚀",
+}
 
-# На бесплатном тарифе Groq сейчас доступны текстовые модели (qwen/qwen3.8-27b, openai/gpt-oss-120b),
-# поэтому используем исходный эмодзи стикера и название пака для подбора 5-10 точных эмодзи через Groq.
-MODELS = [
-    "qwen/qwen3.8-27b",
-    "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
-]
+def extract_unique_emojis(text: str, base_emoji: str) -> list[str]:
+    # Удаляем служебные теги <think>...</think>, если модель рассуждает вслух
+    clean_text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    seen = set()
+    res = []
+    if base_emoji and ord(base_emoji[0]) > 1000:
+        seen.add(base_emoji[0])
+        res.append(base_emoji[0])
+    for ch in clean_text:
+        if ord(ch) > 1000 and ch not in seen and ch not in ("️", "‍"):
+            seen.add(ch)
+            res.append(ch)
+    return res[:10]
 
+async def get_emojis_for_item(session: ClientSession, base_emoji: str, idx: int, cache: dict) -> list[str]:
+    clean_base = base_emoji.strip() if base_emoji else "😀"
+    first_char = clean_base[0] if clean_base else "😀"
 
-async def get_emojis_from_groq(session: ClientSession, base_emoji: str, pack_title: str) -> tuple[list[str], str]:
-    if not GROQ_API_KEY:
-        return [base_emoji or "😀"], "Переменная GROQ_API_KEY не задана в настройках Render!"
+    if first_char in cache:
+        return cache[first_char]
 
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json",
-    }
+    # Если базовый эмодзи есть в нашем точном словаре — берём проверенный набор сразу,
+    # а через Groq дополняем только редкие эмодзи
+    if first_char in EMOJI_MAP:
+        mapped = list(EMOJI_MAP[first_char])[:10]
+        cache[first_char] = mapped
+        return mapped
 
-    prompt = (
-        f"Sticker pack theme: '{pack_title}'. Base emoji of this sticker: {base_emoji}. "
-        "Return ONLY 5 to 10 most fitting and closely related standard Unicode emojis in a single row "
-        "without spaces, words, explanations, or punctuation. Start with the base emoji."
-    )
-
-    last_error = "Неизвестная ошибка"
-
-    for model_name in MODELS:
-        payload = {
-            "model": model_name,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.4,
-            "max_tokens": 60,
-        }
+    if GROQ_API_KEY:
         try:
-            async with session.post(GROQ_URL, json=payload, headers=headers, timeout=20) as resp:
+            url = "https://" + "api.groq.com/openai/v1/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {GROQ_API_KEY}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "model": "qwen/qwen3.8-27b",
+                "temperature": 0.4,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "You output ONLY 8 to 10 relevant standard Unicode emojis in one line without spaces, words, or thinking."
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Give 9 standard Unicode emojis closely matching the emotion/meaning of: {clean_base}"
+                    }
+                ],
+            }
+            async with session.post(url, json=payload, headers=headers, timeout=15) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    text = (data["choices"][0]["message"]["content"] or "").strip()
-                    seen = set()
-                    unique_emojis = []
-                    if base_emoji:
-                        seen.add(base_emoji)
-                        unique_emojis.append(base_emoji)
-                    for ch in text:
-                        if ord(ch) > 1000 and ch not in seen and ch not in {"\ufe0f", "\u200d"}:
-                            seen.add(ch)
-                            unique_emojis.append(ch)
-                    if len(unique_emojis) >= 2:
-                        return unique_emojis[:10], ""
-                    last_error = f"{model_name}: пустой ответ"
-                elif resp.status == 429:
-                    await asyncio.sleep(3)
-                    last_error = f"{model_name}: лимит запросов (429)"
-                else:
-                    err_text = await resp.text()
-                    last_error = f"{model_name} HTTP {resp.status}: {err_text[:150]}"
+                    content = data["choices"][0]["message"]["content"]
+                    parsed = extract_unique_emojis(content, clean_base)
+                    if len(parsed) >= 3:
+                        cache[first_char] = parsed
+                        return parsed
         except Exception as e:
-            last_error = f"{model_name}: {e}"
+            logging.warning(f"Groq fallback on {clean_base}: {e}")
 
-    return [base_emoji or "😀"], last_error
-
+    fallback = [first_char, "✨", "🔥", "💖", "👍"]
+    cache[first_char] = fallback
+    return fallback
 
 def detect_format(sticker) -> str:
     if sticker.is_animated:
@@ -94,14 +214,14 @@ def detect_format(sticker) -> str:
         return "video"
     return "static"
 
-
 @dp.message(F.text == "/start")
 async def cmd_start(message: Message):
     await message.answer(
-        "Привет! Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).\n\n"
-        "Я сделаю копию без обрезок и подберу до 10 стандартных эмодзи к каждому элементу!"
-    )
+        "Привет! Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).
 
+"
+        "Я сделаю копию без обрезок и подберу до 10 подходящих по смыслу эмодзи к каждому элементу!"
+    )
 
 @dp.message(F.text.contains("t.me/addemoji/") | F.text.contains("t.me/addstickers/"))
 async def clone_pack(message: Message):
@@ -120,34 +240,15 @@ async def clone_pack(message: Message):
         return
 
     total = len(sticker_set.stickers)
-    await status_msg.edit_text(f"Найдено элементов: {total}. Подбираю эмодзи через Groq...")
+    await status_msg.edit_text(f"Найдено элементов: {total}. Подбираю подходящие эмодзи...")
 
     input_stickers = []
-    first_ai_error = ""
-    cache: dict[str, list[str]] = {}
+    emoji_cache = {}
 
     async with ClientSession() as session:
         for idx, item in enumerate(sticker_set.stickers, 1):
-            base_emoji = item.emoji or "😀"
-
-            if base_emoji in cache:
-                matched_emojis = cache[base_emoji]
-                ai_err = ""
-            else:
-                matched_emojis, ai_err = await get_emojis_from_groq(session, base_emoji, sticker_set.title)
-                if not ai_err:
-                    cache[base_emoji] = matched_emojis
-                await asyncio.sleep(1.2)
-
-            if idx == 1 and ai_err:
-                await status_msg.edit_text(
-                    f"❌ Ошибка Groq API:\n`{ai_err}`\n\n"
-                    "Проверьте переменную GROQ_API_KEY в настройках Render!"
-                )
-                return
-
-            if ai_err and not first_ai_error:
-                first_ai_error = ai_err
+            base_em = item.emoji or "😀"
+            matched_emojis = await get_emojis_for_item(session, base_em, idx, emoji_cache)
 
             input_stickers.append(
                 InputSticker(
@@ -156,12 +257,6 @@ async def clone_pack(message: Message):
                     emoji_list=matched_emojis,
                 )
             )
-
-            if idx % 10 == 0 or idx == total:
-                try:
-                    await status_msg.edit_text(f"Обработано ИИ: {idx} из {total}...")
-                except Exception:
-                    pass
 
     bot_info = await bot.get_me()
     new_pack_name = f"ai_{int(time.time())}_by_{bot_info.username}"
@@ -201,7 +296,7 @@ async def clone_pack(message: Message):
                         pass
                     await asyncio.sleep(e.retry_after + 1)
 
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(1.2)
             if extra_idx % 10 == 0 or extra_idx == total:
                 try:
                     await status_msg.edit_text(f"Добавлено в пак: {extra_idx} из {total}...")
@@ -209,18 +304,17 @@ async def clone_pack(message: Message):
                     pass
 
         prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
-        warn_text = f"\n\n⚠️ Предупреждение ИИ: {first_ai_error[:150]}" if first_ai_error else ""
         await status_msg.edit_text(
-            f"✅ Готово! Клон пака создан ({total} шт.):\nhttps://t.me/{prefix}/{new_pack_name}{warn_text}"
+            f"✅ Готово! Клон пака создан ({total} шт.):
+https://t.me/{prefix}/{new_pack_name}"
         )
 
     except Exception as e:
-        await status_msg.edit_text(f"❌ Ошибка при сборке пака:\n{e}")
-
+        await status_msg.edit_text(f"❌ Ошибка при сборке пака:
+{e}")
 
 async def handle_ping(request):
     return web.Response(text="Podbor4ik is running!")
-
 
 async def start_web_server():
     app = web.Application()
@@ -231,16 +325,11 @@ async def start_web_server():
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
 
-
 async def main():
-    if not BOT_TOKEN:
-        logging.error("BOT_TOKEN is not set!")
-        return
     await start_web_server()
     await bot.delete_webhook(drop_pending_updates=True)
     logging.info("Bot started successfully!")
     await dp.start_polling(bot)
-
 
 if __name__ == "__main__":
     asyncio.run(main())
