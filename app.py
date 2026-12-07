@@ -14,127 +14,78 @@ from aiogram.types import Message, InputSticker
 logging.basicConfig(level=logging.INFO)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-GROQ_API_KEY = (os.environ.get("GROQ_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or "").strip()
-
-if not BOT_TOKEN:
-    raise RuntimeError("Не задана переменная окружения BOT_TOKEN!")
+GROQ_API_KEY = (
+    os.environ.get("GROQ_API_KEY")
+    or os.environ.get("OPENROUTER_API_KEY")
+    or ""
+).strip()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
 GROQ_URL = "https://" + "api.groq.com" + "/openai/v1/chat/completions"
-GROQ_MODELS_URL = "https://" + "api.groq.com" + "/openai/v1/models"
 
-PREFERRED_VISION_MODELS = [
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "llama-3.2-90b-vision-preview",
-    "llama-3.2-11b-vision-preview",
+# На бесплатном тарифе Groq сейчас доступны текстовые модели (qwen/qwen3.8-27b, openai/gpt-oss-120b),
+# поэтому используем исходный эмодзи стикера и название пака для подбора 5-10 точных эмодзи через Groq.
+MODELS = [
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
 ]
 
-CACHED_MODEL: str | None = None
 
-def prepare_jpeg_base64(image_bytes: bytes) -> str:
-    img = Image.open(BytesIO(image_bytes)).convert("RGBA")
-    bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
-    combined = Image.alpha_composite(bg, img).convert("RGB")
-    combined.thumbnail((512, 512))
-    out = BytesIO()
-    combined.save(out, format="JPEG", quality=85)
-    return base64.b64encode(out.getvalue()).decode("utf-8")
-
-async def resolve_vision_model(session: ClientSession) -> tuple[str | None, str]:
-    global CACHED_MODEL
-    if CACHED_MODEL:
-        return CACHED_MODEL, ""
-
-    headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
-    try:
-        async with session.get(GROQ_MODELS_URL, headers=headers, timeout=15) as resp:
-            if resp.status != 200:
-                err = await resp.text()
-                return None, f"Ошибка списка моделей HTTP {resp.status}: {err[:150]}"
-            data = await resp.json()
-            available = [m.get("id", "") for m in data.get("data", []) if m.get("id")]
-            logging.info("Available Groq models: %s", available)
-
-            for candidate in PREFERRED_VISION_MODELS:
-                if candidate in available:
-                    CACHED_MODEL = candidate
-                    return CACHED_MODEL, ""
-
-            for mid in available:
-                low = mid.lower()
-                if ("vision" in low or "llama-4" in low or "scout" in low or "maverick" in low or "vl" in low) and "guard" not in low:
-                    CACHED_MODEL = mid
-                    return CACHED_MODEL, ""
-
-            return None, f"Нет доступных vision-моделей. Доступны: {', '.join(available[:10])}"
-    except Exception as e:
-        return None, str(e)
-
-async def get_emojis_from_ai(session: ClientSession, image_bytes: bytes) -> tuple[list[str], str]:
+async def get_emojis_from_groq(session: ClientSession, base_emoji: str, pack_title: str) -> tuple[list[str], str]:
     if not GROQ_API_KEY:
-        return ["😀"], "Ключ GROQ_API_KEY не задан в настройках Render!"
-
-    model_name, model_err = await resolve_vision_model(session)
-    if not model_name:
-        return ["😀"], model_err
-
-    try:
-        b64_img = await asyncio.to_thread(prepare_jpeg_base64, image_bytes)
-    except Exception as e:
-        return ["😀"], f"Ошибка картинки: {e}"
+        return [base_emoji or "😀"], "Переменная GROQ_API_KEY не задана в настройках Render!"
 
     headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json"
-    }
-    payload = {
-        "model": model_name,
-        "temperature": 0.2,
-        "max_tokens": 60,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": (
-                            "Look at this sticker or emoji (consider both image and any text on it). "
-                            "Reply with ONLY 5 to 10 most fitting standard Unicode emojis in a single row "
-                            "without spaces, words, numbers, or punctuation."
-                        )
-                    },
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}
-                    }
-                ]
-            }
-        ]
+        "Content-Type": "application/json",
     }
 
-    try:
-        async with session.post(GROQ_URL, json=payload, headers=headers, timeout=25) as resp:
-            if resp.status == 429:
-                return ["😀"], "RATE_LIMIT"
-            if resp.status != 200:
-                err_text = await resp.text()
-                return ["😀"], f"{model_name} HTTP {resp.status}: {err_text[:180]}"
+    prompt = (
+        f"Sticker pack theme: '{pack_title}'. Base emoji of this sticker: {base_emoji}. "
+        "Return ONLY 5 to 10 most fitting and closely related standard Unicode emojis in a single row "
+        "without spaces, words, explanations, or punctuation. Start with the base emoji."
+    )
 
-            data = await resp.json()
-            text = (data["choices"][0]["message"]["content"] or "").strip()
-            seen = set()
-            unique_emojis = []
-            for ch in text:
-                if ord(ch) > 1000 and ch not in seen and ch not in ("\u200d", "\ufe0f"):
-                    seen.add(ch)
-                    unique_emojis.append(ch)
-            if unique_emojis:
-                return unique_emojis[:10], ""
-            return ["😀"], f"Пустой ответ от {model_name}: {text[:50]}"
-    except Exception as e:
-        return ["😀"], f"{model_name}: {e}"
+    last_error = "Неизвестная ошибка"
+
+    for model_name in MODELS:
+        payload = {
+            "model": model_name,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.4,
+            "max_tokens": 60,
+        }
+        try:
+            async with session.post(GROQ_URL, json=payload, headers=headers, timeout=20) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    text = (data["choices"][0]["message"]["content"] or "").strip()
+                    seen = set()
+                    unique_emojis = []
+                    if base_emoji:
+                        seen.add(base_emoji)
+                        unique_emojis.append(base_emoji)
+                    for ch in text:
+                        if ord(ch) > 1000 and ch not in seen and ch not in {"\ufe0f", "\u200d"}:
+                            seen.add(ch)
+                            unique_emojis.append(ch)
+                    if len(unique_emojis) >= 2:
+                        return unique_emojis[:10], ""
+                    last_error = f"{model_name}: пустой ответ"
+                elif resp.status == 429:
+                    await asyncio.sleep(3)
+                    last_error = f"{model_name}: лимит запросов (429)"
+                else:
+                    err_text = await resp.text()
+                    last_error = f"{model_name} HTTP {resp.status}: {err_text[:150]}"
+        except Exception as e:
+            last_error = f"{model_name}: {e}"
+
+    return [base_emoji or "😀"], last_error
+
 
 def detect_format(sticker) -> str:
     if sticker.is_animated:
@@ -143,12 +94,14 @@ def detect_format(sticker) -> str:
         return "video"
     return "static"
 
+
 @dp.message(F.text == "/start")
 async def cmd_start(message: Message):
     await message.answer(
         "Привет! Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).\n\n"
         "Я сделаю копию без обрезок и подберу до 10 стандартных эмодзи к каждому элементу!"
     )
+
 
 @dp.message(F.text.contains("t.me/addemoji/") | F.text.contains("t.me/addstickers/"))
 async def clone_pack(message: Message):
@@ -167,27 +120,29 @@ async def clone_pack(message: Message):
         return
 
     total = len(sticker_set.stickers)
-    await status_msg.edit_text(f"Найдено элементов: {total}. Подбираю эмодзи через ИИ...")
+    await status_msg.edit_text(f"Найдено элементов: {total}. Подбираю эмодзи через Groq...")
 
     input_stickers = []
     first_ai_error = ""
+    cache: dict[str, list[str]] = {}
 
     async with ClientSession() as session:
         for idx, item in enumerate(sticker_set.stickers, 1):
-            thumb = item.thumbnail if item.thumbnail else item
-            file_io = BytesIO()
-            await bot.download(thumb, destination=file_io)
-            raw_bytes = file_io.getvalue()
+            base_emoji = item.emoji or "😀"
 
-            matched_emojis, ai_err = await get_emojis_from_ai(session, raw_bytes)
+            if base_emoji in cache:
+                matched_emojis = cache[base_emoji]
+                ai_err = ""
+            else:
+                matched_emojis, ai_err = await get_emojis_from_groq(session, base_emoji, sticker_set.title)
+                if not ai_err:
+                    cache[base_emoji] = matched_emojis
+                await asyncio.sleep(1.2)
 
-            if ai_err == "RATE_LIMIT":
-                await asyncio.sleep(5.0)
-                matched_emojis, ai_err = await get_emojis_from_ai(session, raw_bytes)
-
-            if idx == 1 and ai_err and ai_err != "RATE_LIMIT":
+            if idx == 1 and ai_err:
                 await status_msg.edit_text(
-                    f"❌ Ошибка Groq API:\n`{ai_err}`"
+                    f"❌ Ошибка Groq API:\n`{ai_err}`\n\n"
+                    "Проверьте переменную GROQ_API_KEY в настройках Render!"
                 )
                 return
 
@@ -198,11 +153,9 @@ async def clone_pack(message: Message):
                 InputSticker(
                     sticker=item.file_id,
                     format=detect_format(item),
-                    emoji_list=matched_emojis
+                    emoji_list=matched_emojis,
                 )
             )
-
-            await asyncio.sleep(1.5)
 
             if idx % 10 == 0 or idx == total:
                 try:
@@ -223,7 +176,7 @@ async def clone_pack(message: Message):
                     name=new_pack_name,
                     title=new_pack_title,
                     stickers=first_batch,
-                    sticker_type=sticker_set.sticker_type
+                    sticker_type=sticker_set.sticker_type,
                 )
                 break
             except TelegramRetryAfter as e:
@@ -236,7 +189,7 @@ async def clone_pack(message: Message):
                     await bot.add_sticker_to_set(
                         user_id=message.from_user.id,
                         name=new_pack_name,
-                        sticker=extra_sticker
+                        sticker=extra_sticker,
                     )
                     break
                 except TelegramRetryAfter as e:
@@ -256,7 +209,7 @@ async def clone_pack(message: Message):
                     pass
 
         prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
-        warn_text = f"\n\n⚠️ Замечание: {first_ai_error[:150]}" if first_ai_error else ""
+        warn_text = f"\n\n⚠️ Предупреждение ИИ: {first_ai_error[:150]}" if first_ai_error else ""
         await status_msg.edit_text(
             f"✅ Готово! Клон пака создан ({total} шт.):\nhttps://t.me/{prefix}/{new_pack_name}{warn_text}"
         )
@@ -264,8 +217,10 @@ async def clone_pack(message: Message):
     except Exception as e:
         await status_msg.edit_text(f"❌ Ошибка при сборке пака:\n{e}")
 
+
 async def handle_ping(request):
-    return web.Response(text="Podbor4ik is live!")
+    return web.Response(text="Podbor4ik is running!")
+
 
 async def start_web_server():
     app = web.Application()
@@ -276,11 +231,16 @@ async def start_web_server():
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
 
+
 async def main():
+    if not BOT_TOKEN:
+        logging.error("BOT_TOKEN is not set!")
+        return
     await start_web_server()
     await bot.delete_webhook(drop_pending_updates=True)
     logging.info("Bot started successfully!")
     await dp.start_polling(bot)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
