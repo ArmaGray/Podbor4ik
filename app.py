@@ -6,6 +6,7 @@ from io import BytesIO
 from aiohttp import web
 from PIL import Image
 from aiogram import Bot, Dispatcher, F
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import Message, InputSticker
 from google import genai
 
@@ -16,7 +17,8 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
 
-def get_emojis_from_ai(image_bytes: bytes) -> tuple[list[str], str | None]:
+
+def get_emojis_from_ai(image_bytes: bytes) -> tuple[list[str], str]:
     try:
         img = Image.open(BytesIO(image_bytes))
         prompt = (
@@ -28,7 +30,7 @@ def get_emojis_from_ai(image_bytes: bytes) -> tuple[list[str], str | None]:
             model="gemini-2.5-flash-lite",
             contents=[prompt, img]
         )
-        text = response.text.strip()
+        text = (response.text or "").strip()
         seen = set()
         unique_emojis = []
         for ch in text:
@@ -36,11 +38,11 @@ def get_emojis_from_ai(image_bytes: bytes) -> tuple[list[str], str | None]:
                 seen.add(ch)
                 unique_emojis.append(ch)
         if unique_emojis:
-            return unique_emojis[:10], None
+            return unique_emojis[:10], ""
         return ["😀"], "Empty AI response"
     except Exception as e:
-        print(f"AI Error: {e}")
         return ["😀"], str(e)
+
 
 def detect_format(sticker) -> str:
     if sticker.is_animated:
@@ -49,12 +51,14 @@ def detect_format(sticker) -> str:
         return "video"
     return "static"
 
+
 @dp.message(F.text == "/start")
 async def cmd_start(message: Message):
     await message.answer(
         "Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).\n\n"
         "Я сделаю копию без обрезок и подберу до 10 стандартных эмодзи к каждому элементу!"
     )
+
 
 @dp.message(F.text.contains("t.me/addemoji/") | F.text.contains("t.me/addstickers/"))
 async def clone_pack(message: Message):
@@ -76,16 +80,16 @@ async def clone_pack(message: Message):
     await status_msg.edit_text(f"Найдено элементов: {total}. Подбираю до 10 эмодзи на каждый...")
 
     input_stickers = []
-    first_error = None
+    first_ai_error = ""
 
     for idx, item in enumerate(sticker_set.stickers, 1):
         thumb = item.thumbnail if item.thumbnail else item
         file_io = BytesIO()
         await bot.download(thumb, destination=file_io)
 
-        matched_emojis, err = await asyncio.to_thread(get_emojis_from_ai, file_io.getvalue())
-        if err and not first_error:
-            first_error = err
+        matched_emojis, ai_err = await asyncio.to_thread(get_emojis_from_ai, file_io.getvalue())
+        if ai_err and not first_ai_error:
+            first_ai_error = ai_err
 
         input_stickers.append(
             InputSticker(
@@ -109,46 +113,74 @@ async def clone_pack(message: Message):
 
     try:
         first_batch = input_stickers[:50]
-        await bot.create_new_sticker_set(
-            user_id=message.from_user.id,
-            name=new_pack_name,
-            title=new_pack_title,
-            stickers=first_batch,
-            sticker_type=sticker_set.sticker_type
-        )
+        while True:
+            try:
+                await bot.create_new_sticker_set(
+                    user_id=message.from_user.id,
+                    name=new_pack_name,
+                    title=new_pack_title,
+                    stickers=first_batch,
+                    sticker_type=sticker_set.sticker_type
+                )
+                break
+            except TelegramRetryAfter as e:
+                await asyncio.sleep(e.retry_after + 1)
 
-        for extra_sticker in input_stickers[50:]:
-            await bot.add_sticker_to_set(
-                user_id=message.from_user.id,
-                name=new_pack_name,
-                sticker=extra_sticker
-            )
+        extra_list = input_stickers[50:]
+        for extra_idx, extra_sticker in enumerate(extra_list, 51):
+            while True:
+                try:
+                    await bot.add_sticker_to_set(
+                        user_id=message.from_user.id,
+                        name=new_pack_name,
+                        sticker=extra_sticker
+                    )
+                    break
+                except TelegramRetryAfter as e:
+                    try:
+                        await status_msg.edit_text(
+                            f"Telegram попросил паузу {e.retry_after} сек. на элементе {extra_idx} из {total}, жду и продолжаю..."
+                        )
+                    except Exception:
+                        pass
+                    await asyncio.sleep(e.retry_after + 1)
+
+            await asyncio.sleep(1.2)
+            if extra_idx % 10 == 0 or extra_idx == total:
+                try:
+                    await status_msg.edit_text(f"Добавлено в пак: {extra_idx} из {total}...")
+                except Exception:
+                    pass
 
         prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
-        result_text = f"Готово! Клон пака создан:\nhttps://t.me/{prefix}/{new_pack_name}"
-        if first_error:
-            result_text += f"\n\nВнимание: часть элементов получила стандартный смайл из-за ошибки ИИ: {first_error[:200]}"
-        await status_msg.edit_text(result_text)
+        warn_text = f"\n\n⚠️ Ошибка ИИ: {first_ai_error[:150]}" if first_ai_error else ""
+        await status_msg.edit_text(
+            f"Готово! Клон пака создан ({total} шт.):\nhttps://t.me/{prefix}/{new_pack_name}{warn_text}"
+        )
 
     except Exception as e:
         await status_msg.edit_text(f"Ошибка при сборке пака:\n{e}")
 
-async def health_check(request):
-    return web.Response(text="Bot is running 24/7!")
+
+async def handle_ping(request):
+    return web.Response(text="Podbor4ik is running!")
+
 
 async def start_web_server():
     app = web.Application()
-    app.router.add_get("/", health_check)
+    app.router.add_get("/", handle_ping)
     runner = web.AppRunner(app)
     await runner.setup()
-    port = int(os.environ.get("PORT", 8000))
+    port = int(os.environ.get("PORT", 10000))
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
 
+
 async def main():
     await start_web_server()
-    print("Bot started successfully 24/7!")
+    print("Bot started successfully!")
     await dp.start_polling(bot)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
