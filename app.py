@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import gzip
 import json
 import logging
@@ -7,7 +6,7 @@ import os
 import re
 import time
 from io import BytesIO
-from PIL import Image, ImageOps
+
 from aiohttp import web, ClientSession
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramRetryAfter
@@ -16,435 +15,401 @@ from aiogram.types import Message, InputSticker
 logging.basicConfig(level=logging.INFO)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-GROQ_API_KEY = (os.environ.get("GROQ_API_KEY") or os.environ.get("OPENROUTER_API_KEY", "")).strip()
-ALLOWED_USER_ID = 473133388
-SELF_URL = "https://podbor4ik.onrender.com"
+GROQ_API_KEY = (os.environ.get("GROQ_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or "").strip()
+ALLOWED_USER_ID = int(os.environ.get("ALLOWED_USER_ID", "473133388"))
+SELF_PING_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://podbor4ik.onrender.com").strip()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-SAFE_TELEGRAM_EMOJIS = {
-    "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊", "😇",
-    "🥰", "😍", "🤩", "😘", "😗", "😚", "😙", "🥲", "😋", "😛", "😜", "🤪", "😝",
-    "🤑", "🤗", "🤭", "🤫", "🤔", "🤐", "🤨", "😐", "😑", "😶", "😏", "😒", "🙄",
-    "😬", "🤥", "😌", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕", "🤢", "🤮", "🤧",
-    "🥵", "🥶", "🥴", "😵", "🤯", "🤠", "🥳", "🥸", "😎", "🤓", "🧐", "😕", "😟",
-    "🙁", "😮", "😯", "😲", "😳", "🥺", "😦", "😧", "😨", "😰", "😥", "😢", "😭",
-    "😱", "😖", "😣", "😞", "😓", "😩", "😫", "🥱", "😤", "😡", "😠", "🤬", "😈",
-    "👿", "💀", "💩", "🤡", "👹", "👺", "👻", "👽", "👾", "🤖", "😺", "😸", "😹",
-    "😻", "😼", "😽", "🙀", "😿", "😾", "🙈", "🙉", "🙊",
-    "💋", "💌", "💘", "💝", "💖", "💗", "💓", "💞", "💕", "💟", "💔", "❤️", "🧡",
-    "💛", "💚", "💙", "💜", "🤎", "🖤", "🤍", "💯", "💢", "💥", "💫", "💦", "💨",
-    "🕳", "💣", "💬", "💭", "💤",
-    "👋", "🤚", "🖐", "✋", "🖖", "👌", "🤌", "🤏", "✌️", "🤞", "🤟", "🤘", "🤙",
-    "👈", "👉", "👆", "🖕", "👇", "☝️", "👍", "👎", "✊", "👊", "🤛", "🤜", "👏",
-    "🙌", "👐", "🤲", "🤝", "🙏", "💪", "👀", "👁", "🧠", "🫀", "🫁", "🦷", "🦴",
-    "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐻‍❄️", "🐨", "🐯", "🦁", "🐮",
-    "🐷", "🐸", "🐵", "🙈", "🙉", "🙊", "🐔", "🐧", "🐦", "🐤", "🦆", "🦅", "🦉",
-    "🦇", "🐺", "🐗", "🐴", "🦄", "🐝", "🐛", "🦋", "🐌", "🐞", "🐜", "🦟", "🦗",
-    "🕷", "🦂", "🐢", "🐍", "🦎", "🦖", "🦕", "🐙", "🦑", "🦐", "🦞", "🦀", "🐡",
-    "🐠", "🐟", "🐬", "🐳", "🐋", "🦈", "🐊", "🐅", "🐆", "🦓", "🦍", "🦧", "🐘",
-    "🦛", "🦏", "🐪", "🐫", "🦒", "🦘", "🐃", "🐂", "🐄", "🐎", "🐖", "🐏", "🐑",
-    "🦙", "🐐", "🦌", "🐕", "🐩", "🦮", "🐈", "🐓", "🦃", "🦚", "🦜", "🦢", "🦩",
-    "🕊", "🐇", "🦝", "🦨", "🦡", "🦦", "🦥", "🐁", "🐀", "🐿", "🦔",
-    "🌸", "💮", "🏵", "🌹", "🥀", "🌺", "🌻", "🌼", "🌷", "🌱", "🌲", "🌳", "🌴",
-    "🌵", "🌾", "🌿", "☘️", "🍀", "🍁", "🍂", "🍃", "🌍", "🌎", "🌏", "🌐", "🌑",
-    "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘", "🌙", "🌚", "🌛", "🌜", "☀️", "🌝",
-    "🌞", "⭐", "🌟", "🌠", "☁️", "⛅", "⛈", "🌤", "🌥", "🌦", "🌧", "🌨", "🌩",
-    "🌪", "🌫", "🌬", "🌀", "🌈", "🌂", "☂️", "☔", "⚡", "❄️", "☃️", "⛄", "☄️",
-    "🔥", "💧", "🌊",
-    "🍏", "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇", "🍓", "🫐", "🍈", "🍒", "🍑",
-    "🥭", "🍍", "🥥", "🥝", "🍅", "🍆", "🥑", "🥦", "🥬", "🥒", "🌶", "🫑", "🌽",
-    "🥕", "🫒", "🧄", "🧅", "🥔", "🍠", "🥐", "🥯", "🍞", "🥖", "🥨", "🧀", "🥚",
-    "🍳", "🧈", "🥞", "🧇", "🥓", "🥩", "🍗", "🍖", "🌭", "🍔", "🍟", "🍕", "🫓",
-    "🥪", "🥙", "🧆", "🌮", "🌯", "🫔", "🥗", "🥘", "🫕", "🥫", "🍝", "🍜", "🍲",
-    "🍛", "🍣", "🍱", "🥟", "🦪", "🍤", "🍙", "🍚", "🍘", "🍥", "🥠", "🥮", "🍢",
-    "🍡", "🍧", "🍨", "🍦", "🥧", "🧁", "🍰", "🎂", "🍮", "🍭", "🍬", "🍫", "🍿",
-    "🍩", "🍪", "🌰", "🥜", "🍯", "🥛", "🍼", "☕", "🫖", "🍵", "🧃", "🥤", "🧋",
-    "🍶", "🍺", "🍻", "🥂", "🍷", "🥃", "🍸", "🍹", "🧉", "🍾", "🧊",
-    "⚽", "🏀", "🏈", "⚾", "🥎", "🎾", "🏐", "🏉", "🥏", "🎱", "🪀", "🏓", "🏸",
-    "🏒", "🏑", "🥍", "🏏", "🪃", "🥅", "⛳", "🪁", "🏹", "🎣", "🤿", "🥊", "🥋",
-    "🎽", "🛹", "🛼", "🛷", "⛸", "🥌", "🎿", "⛷", "🏂", "🪂", "🏋️", "🤼", "🤸",
-    "⛹️", "🤺", "🤾", "🏌️", "🏇", "🧘", "🏄", "🏊", "🤽", "🚣", "🧗", "🚵", "🚴",
-    "🏆", "🥇", "🥈", "🥉", "🏅", "🎖", "🏵", "🎗", "🎫", "🎟", "🎪", "🤹", "🎭",
-    "🩰", "🎨", "🎬", "🎤", "🎧", "🎼", "🎹", "🥁", "🪘", "🎷", "🎺", "🪗", "🎸",
-    "🪕", "🎻", "🎲", "♟", "🎯", "🎳", "🎮", "🎰", "🧩",
-    "🚗", "🚕", "🚙", "🚌", "🚎", "🏎", "🚓", "🚑", "🚒", "🚐", "🛻", "🚚", "🚛",
-    "🚜", "🦯", "🦽", "🦼", "🛴", "🚲", "🛵", "🏍", "🛺", "🚨", "🚔", "🚍", "🚘",
-    "🚖", "🚡", "🚠", "🚟", "🚃", "🚋", "🚞", "🚝", "🚄", "🚅", "🚈", "🚂", "🚆",
-    "🚇", "🚊", "🚉", "✈️", "🛫", "🛬", "🛩", "💺", "🛰", "🚀", "🛸", "🚁", "🛶",
-    "⛵", "🚤", "🛥", "🛳", "⛴", "🚢", "⚓", "🪝", "⛽", "🚧", "🚦", "🚥", "🚏",
-    "🗺", "🗿", "🗽", "🗼", "🏰", "🏯", "🏟", "🎡", "🎢", "🎠", "⛲", "⛱", "🏖",
-    "🏝", "🏜", "🌋", "⛰", "🏔", "🗻", "🏕", "⛺", "🏠", "🏡", "🏘", "🏚", "🏗",
-    "🏭", "🏢", "🏬", "🏣", "🏤", "🏥", "🏦", "🏨", "🏪", "🏫", "🏩", "💒", "🏛",
-    "⛪", "🕌", "🕍", "🛕", "🕋", "⛩", "🛤", "🛣", "🗾", "🎑", "🏞", "🌅", "🌄",
-    "🌠", "🎇", "🎆", "🌇", "🌆", "🏙", "🌃", "🌌", "🌉", "🌁",
-    "⌚", "📱", "📲", "💻", "⌨️", "🖥", "🖨", "🖱", "🖲", "🕹", "🗜", "💽", "💾",
-    "💿", "📀", "📼", "📷", "📸", "📹", "🎥", "📽", "🎞", "📞", "☎️", "📟", "📠",
-    "📺", "📻", "🎙", "🎚", "🎛", "🧭", "⏱", "⏲", "⏰", "🕰", "⌛", "⏳", "📡",
-    "🔋", "🔌", "💡", "🔦", "🕯", "🪔", "🧯", "🛢", "💸", "💵", "💴", "💶", "💷",
-    "🪙", "💰", "💳", "💎", "⚖️", "🪜", "🧰", "🪛", "🔧", "🔨", "⚒", "🛠", "⛏",
-    "🪚", "🔩", "⚙️", "🪤", "🧱", "⛓", "🧲", "🔫", "💣", "🧨", "🪓", "🔪", "🗡",
-    "⚔️", "🛡", "🚬", "⚰️", "🪦", "⚱️", "🏺", "🔮", "📿", "🧿", "💈", "⚗️", "🔭",
-    "🔬", "🕳", "🩹", "🩺", "💊", "💉", "🩸", "🧬", "🦠", "🧫", "🧪", "🌡", "🧹",
-    "🪠", "🧺", "🧻", "🚽", "🚰", "🚿", "🛁", "🛀", "🧼", "🪥", "🪒", "🧽", "🪣",
-    "🧴", "🛎", "🔑", "🗝", "🚪", "🪑", "🛋", "🛏", "🛌", "🧸", "🪆", "🖼", "🪞",
-    "🪟", "🛍", "🛒", "🎁", "🎈", "🎏", "🎀", "🪄", "🪅", "🎊", "🎉", "🎎", "🏮",
-    "🎐", "🧧", "✉️", "📩", "📨", "📧", "💌", "📥", "📤", "📦", "🏷", "📪", "📫",
-    "📬", "📭", "📮", "📯", "📜", "📃", "📄", "📑", "🧾", "📊", "📈", "📉", "🗒",
-    "🗓", "📆", "📅", "🗑", "📇", "🗃", "🗳", "🗄", "📋", "📁", "📂", "🗂", "🗞",
-    "📰", "📓", "📔", "📒", "📕", "📗", "📘", "📙", "📚", "📖", "🔖", "🧷", "🔗",
-    "📎", "🖇", "📐", "📏", "🧮", "📌", "📍", "✂️", "🖊", "🖋", "✒️", "🖌", "🖍",
-    "📝", "✏️", "🔍", "🔎", "🔏", "🔐", "🔒", "🔓",
-    "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", "💔", "❣️", "💕", "💞",
-    "💓", "💗", "💖", "💘", "💝", "💟", "☮️", "✝️", "☪️", "🕉", "☸️", "✡️", "🔯",
-    "🕎", "☯️", "☦️", "🛐", "⛎", "♈", "♉", "♊", "♋", "♌", "♍", "♎", "♏", "♐",
-    "♑", "♒", "♓", "🆔", "⚛️", "🉑", "☢️", "☣️", "📴", "📳", "🈶", "🈚", "🈸",
-    "🈺", "🈷️", "✴️", "🆚", "💮", "🉐", "㊙️", "㊗️", "🈴", "🈵", "🈹", "🈲", "🅰️",
-    "🅱️", "🆎", "🆑", "🅾️", "🆘", "❌", "⭕", "🛑", "⛔", "📛", "🚫", "💯", "💢",
-    "♨️", "🚷", "🚯", "🚳", "🚱", "🔞", "📵", "🚭", "❗", "❕", "❓", "❔", "‼️",
-    "⁉️", "🔅", "🔆", "〽️", "⚠️", "🚸", "🔱", "⚜️", "🔰", "♻️", "✅", "🈯", "💹",
-    "❇️", "✳️", "❎", "🌐", "💠", "Ⓜ️", "🌀", "💤", "🏧", "🚾", "♿", "🅿️", "🈳",
-    "🈂️", "🛂", "🛃", "🛄", "🛅", "🚹", "🚺", "🚼", "⚧", "🚻", "🚮", "🎦", "📶",
-    "🈁", "🔣", "ℹ️", "🔤", "🔡", "🔠", "🆖", "🆗", "🆙", "🆒", "🆕", "🆓", "0️⃣",
-    "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟", "🔢", "#️⃣",
-    "*️⃣", "⏏️", "▶️", "⏸", "⏯", "⏹", "⏺", "⏭", "⏮", "⏩", "⏪", "⏫", "⏬",
-    "◀️", "🔼", "🔽", "➡️", "⬅️", "⬆️", "⬇️", "↗️", "↘️", "↙️", "↖️", "↕️", "↔️",
-    "↪️", "↩️", "⤴️", "⤵️", "🔀", "🔁", "🔂", "🔄", "🔃", "🎵", "🎶", "➕", "➖",
-    "➗", "✖️", "♾", "💲", "💱", "™️", "©️", "®️", "👁️‍🗨️", "🔚", "🔙", "🔛", "🔝",
-    "🔜", "〰️", "➰", "➿", "✔️", "☑️", "🔘", "🔴", "🟠", "🟡", "🟢", "🔵", "🟣",
-    "⚫", "⚪", "🟤", "🔺", "🔻", "🔸", "🔹", "🔶", "🔷", "🔳", "🔲", "▪️", "▫️",
-    "◾", "◽", "◼️", "◻️", "🟥", "🟧", "🟨", "🟩", "🟦", "🟪", "⬛", "⬜", "🟫",
-    "🔈", "🔇", "🔉", "🔊", "🔔", "🔕", "📣", "📢", "💬", "💭", "🗯", "♠️", "♣️",
-    "♥️", "♦️", "🃏", "🎴", "🀄", "🕐", "🕑", "🕒", "🕓", "🕔", "🕕", "🕖", "🕗",
-    "🕘", "🕙", "🕚", "🕛", "🕜", "🕝", "🕞", "🕟", "🕠", "🕡", "🕢", "🕣", "🕤",
-    "🕥", "🕦", "🕧"
+SAFE_TELEGRAM_EMOJIS = set(
+    "😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😙😋😛😜🤪😝🤑🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬🤥😌😔😪🤤😴😷🤒🤕🤢🤮🤧🥵🥶🥴😵🤯🤠🥳😎🤓🧐😕😟🙁😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤬😈👿💀☠️💩🤡👹👺👻👽👾🤖"
+    "😺😸😹😻😼😽🙀😿😾💋💌💘💝💖💗💓💞💕💟💔❤️🧡💛💚💙💜🤎🖤🤍💯💢💥💫💦💨🕳️💣💬🗨️🗯️💭💤"
+    "👋🤚🖐️✋🖖👌🤏✌️🤞🤟🤘🤙👈👉👆🖕👇☝️👍👎✊👊🤛🤜👏🙌👐🤲🤝🙏✍️💅🤳💪🦾🦿🦵🦶👂🦻👃🧠🫀🫁🦷🦴👀👁️👅👄"
+    "👶🧒🧑👱👨🧔👩🧓👴👵🙍🙎🙅🙆💁🙋🧏🙇🤦🤷👮🕵️💂🥷👷🤴👸👳👲🧕🤵👰🤰🤱👼🎅🤶🦸🦹🧙🧚🧛🧜🧝🧞🧟💆💇🚶🧍🧎🏃💃🕺🕴️👯🧖🧗🤺🏇⛷️🏂🏌️🏄🚣🏊⛹️🏋️🚴🚵🤸🤼🤽🤾🤹🧘🛀🛌"
+    "🐶🐱🐭🐹🐰🦊🐻🐼🐨🐯🦁🐮🐷🐽🐸🐵🙈🙉🙊🐒🐔🐧🐦🐤🐣🐥🦆🦅🦉🦇🐺🐗🐴🦄🐝🐛🦋🐌🐞🐜🪰🪲🪳🦟🦗🕷️🕸️🦂🐢🐍🦎🦖🦕🐙🦑🦐🦞🦀🐡🐠🐟🐬🐳🐋🦈🐊🐅🐆🦓🦍🦧🦣🐘🦛🦏🐪🐫🦒🦘🦬🐃🐂🐄🐎🐖🐏🐑🦙🐐🦌🐕🐩🦮🐕‍🦺🐈🐈‍⬛🪶🐓🦃🦤🦚🦜🦢🦩🕊️🐇🦝🦨🦡🦫🦦🦥🐁🐀🐿️🦔"
+    "💐🌸💮🏵️🌹🥀🌺🌻🌼🌷🌱🪴🌲🌳🌴🌵🌾🌿☘️🍀🍁🍂🍃"
+    "🍇🍈🍉🍊🍋🍌🍍🥭🍎🍏🍐🍑🍒🍓🫐🥝🍅🫒🥥🥑🍆🥔🥕🌽🌶️🫑🥒🥬🥦🧄🧅🍄🥜🌰🍞🥐🥖🫓🥨🥯🥞🧇🧀🍖🍗🥩🥓🍔🍟🍕🌭🥪🌮🌯🫔🥙🧆🥚🍳🥘🍲🫕🥣🥗🍿🧈🧂🥫🍱🍘🍙🍚🍛🍜🍝🍠🍢🍣🍤🍥🥮🍡🥟🥠🥡🦀🦞🦐🦑🦪🍦🍧🍨🍩🍪🎂🍰🧁🥧🍫🍬🍭🍮🍯🍼🥛☕🫖🍵🍶🍾🍷🍸🍹🍺🍻🥂🥃🥤🧋🧃🧉🧊"
+    "🌍🌎🌏🌐🗺️🧭🏔️⛰️🌋🗻🏕️🏖️🏜️🏝️🏞️🏟️🏛️🏗️🧱🪨🪵🛖🏘️🏚️🏠🏡🏢🏣🏤🏥🏦🏨🏩🏪🏫🏬🏭🏯🏰💒🗼🗽⛪🕌🛕🕍⛩️🕋⛲⛺🌁🌃🏙️🌄🌅🌆🌇🌉♨️🎠🎡🎢💈🎪"
+    "🚂🚃🚄🚅🚆🚇🚈🚉🚊🚝🚞🚋🚌🚍🚎🚐🚑🚒🚓🚔🚕🚖🚗🚘🚙🛻🚚🚛🚜🏎️🏍️🛵🦽🦼🛺🚲🛴🛹🛼🚏🛣️🛤️🛢️⛽🚨🚥🚦🛑🚧⚓⛵🛶🚤🛳️⛴️🛥️🚢✈️🛩️🛫🛬🪂💺🚁🚟🚠🚡🛰️🚀🛸"
+    "🛎️🧳⌛⏳⌚⏰⏱️⏲️🕰️🕛🕧🕐🕜🕑🕝🕒🕞🕓🕟🕔🕠🕕🕡🕖🕢🕗🕣🕘🕤🕙🕥🕚🕦🌑🌒🌓🌔🌕🌖🌗🌘🌙🌚🌛🌜🌡️☀️🌝🌞🪐⭐🌟🌠🌌☁️⛅⛈️🌤️🌥️🌦️🌧️🌨️🌩️🌪️🌫️🌬️🌀🌈🌂☂️☔⛱️⚡❄️☃️⛄☄️🔥💧🌊"
+    "🎃🎄🎆🎇🧨✨🎈🎉🎊🎋🎍🎎🎏🎐🎑🧧🎀🎁🎗️🎟️🎫🎖️🏆🏅🥇🥈🥉⚽⚾🥎🏀🏐🏈🏉🎾🥏🎳🏏🏑🏒🥍🏓🏸🥊🥋🥅⛳⛸️🎣🤿🎽🎿🛷🥌🎯🪀🪁🎱🔮🪄🧿🎮🕹️🎰🎲🧩🧸🪅🪆♠️♥️♦️♣️♟️🃏🀄🎴🎭🖼️🎨🧵🪡🧶🪢"
+    "👓🕶️🥽🥼🦺👔👕👖🧣🧤🧥🧦👗👘🥻🩱🩲🩳👙👚👛👜👝🛍️🎒🩴👞👟🥾🥿👠👡🩰👢👑👒🎩🎓🧢🪖⛑️📿💄💍💎"
+    "🔇🔈🔉🔊📢📣📯🔔🔕🎼🎵🎶🎙️🎚️🎛️🎤🎧📻🎷🪗🎸🎹🎺🎻🪕🥁🪘📱📲☎️📞📟📠🔋🔌💻🖥️🖨️⌨️🖱️🖲️💽💾💿📀🧮🎥🎞️📽️🎬📺📷📸📹📼🔍🔎🕯️💡🔦🏮🪔📔📕📖📗📘📙📚📓📒📃📜📄📰🗞️📑🔖🏷️💰🪙💴💵💶💷💸💳🧾💹✉️📧📨📩📤📥📦📫📪📬📭📮🗳️✏️✒️🖋️🖊️🖌️🖍️📝💼📁📂🗂️📅📆🗒️🗓️📇📈📉📊📋📌📍📎🖇️📏📐✂️🗃️🗄️🗑️🔒🔓🔏🔐🔑🗝️🔨🪓⛏️⚒️🛠️🗡️⚔️🔫🪃🏹🛡️🪚🔧🪛🔩⚙️🗜️⚖️🦯🔗⛓️🪝🧰🧲🪜⚗️🧪🧫🧬🔬🔭📡💉🩸💊🩹🩺🚪🛗🪞🪟🛏️🛋️🪑🚽🪠🚿🛁🪤🪒🧴🧷🧹🧺🧻🪣🧼🪥🧽🧯🛒🚬⚰️🪦⚱️🗿🪧"
+    "🏧🚮🚰♿🚹🚺🚻🚼🚾🛂🛃🛄🛅⚠️🚸⛔🚫🚳🚭🚯🚱🚷📵🔞☢️☣️⬆️↗️➡️↘️⬇️↙️⬅️↖️↕️↔️↩️↪️⤴️⤵️🔃🔄🔙🔚🔛🔜🔝🛐⚛️🕉️✡️☸️☯️✝️☦️☪️☮️🕎🔯♈♉♊♋♌♍♎♏♐♑♒♓⛎🔀🔁🔂▶️⏩⏭️⏯️◀️⏪⏮️🔼⏫🔽⏬⏸️⏹️⏺️⏏️🎦🔅🔆📶📳📴♀️♂️⚧️✖️➕➖➗♾️‼️⁉️❓❔❕❗〰️💱💲⚕️♻️⚜️🔱📛🔰⭕✅☑️✔️❌❎➰➿〽️✳️✴️❇️©️®️™️#️⃣*️⃣0️⃣1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣🔟🔠🔡🔢🔣🔤🅰️🆎🅱️🆑🆒🆓ℹ️🆔Ⓜ️🆕🆖🅾️🆗🅿️🆘🆙🆚🈁🈂️🈷️🈶🈯🉐🈹🈚🈲🉑🈸🈴🈳㊗️㊙️🈺🈵🔴🟠🟡🟢🔵🟣🟤⚫⚪🟥🟧🟨🟩🟦🟪🟫⬛⬜◼️◻️◾◽▪️▫️🔶🔷🔸🔹🔺🔻💠🔘🔳🔲"
+)
+
+KEYWORD_MAP = {
+    "house": ["🏠", "🏡", "🏘️", "🏢", "🚪", "🪟"],
+    "home": ["🏠", "🏡", "🏘️", "🚪", "🔑", "🛋️"],
+    "butterfly": ["🦋", "🐛", "🌸", "🌺", "✨", "🌿"],
+    "spider": ["🕷️", "🕸️", "🦂", "🐜", "🐞", "👻"],
+    "web": ["🕸️", "🕷️", "🌐", "🔗", "📡", "💻"],
+    "camera": ["📷", "📸", "📹", "🎥", "🎞️", "🖼️"],
+    "photo": ["📸", "📷", "🖼️", "🎞️", "✨", "👀"],
+    "rocket": ["🚀", "🛸", "🛰️", "☄️", "🌌", "🔥"],
+    "plane": ["✈️", "🛫", "🛬", "🛩️", "🚁", "🌍"],
+    "airplane": ["✈️", "🛫", "🛬", "🛩️", "🌍", "☁️"],
+    "wallet": ["👛", "💰", "💵", "💳", "🪙", "💸"],
+    "money": ["💰", "💵", "💸", "💲", "🪙", "💳"],
+    "dollar": ["💲", "💵", "💰", "💸", "🪙", "💹"],
+    "bell": ["🔔", "🔕", "🛎️", "📢", "📣", "⏰"],
+    "notify": ["🔔", "📢", "📣", "💬", "📩", "✨"],
+    "phone": ["📱", "☎️", "📞", "📲", "💬", "🔔"],
+    "call": ["📞", "☎️", "📱", "📲", "🗣️", "💬"],
+    "cat": ["🐱", "😺", "😸", "😻", "🐾", "🐈"],
+    "star": ["⭐", "🌟", "✨", "💫", "🌠", "🏆"],
+    "medal": ["🏅", "🥇", "🥈", "🥉", "🏆", "🎖️"],
+    "trophy": ["🏆", "🥇", "🏅", "🎖️", "👑", "🎉"],
+    "gift": ["🎁", "🎀", "🎉", "🎊", "🎈", "✨"],
+    "cube": ["🧊", "📦", "🎲", "🧩", "🔷", "🟦"],
+    "box": ["📦", "🎁", "🗃️", "📫", "🧊", "📥"],
+    "puzzle": ["🧩", "🎲", "🎮", "🕹️", "🧠", "💡"],
+    "screw": ["🔩", "🪛", "🔧", "⚙️", "🛠️", "🔨"],
+    "bolt": ["🔩", "⚡", "🔧", "⚙️", "🛠️", "🔌"],
+    "flag": ["🚩", "🏁", "🏳️", "🏴", "📍", "📌"],
+    "search": ["🔍", "🔎", "👀", "🕵️", "📄", "💡"],
+    "magnifier": ["🔍", "🔎", "👀", "🕵️", "💡", "📄"],
+    "lock": ["🔒", "🔐", "🔑", "🗝️", "🛡️", "🚫"],
+    "vpn": ["🛡️", "🔒", "🌐", "🔑", "🛰️", "📡"],
+    "shield": ["🛡️", "🔒", "⚔️", "🔰", "🚨", "✅"],
+    "pro": ["👑", "💎", "⭐", "🔥", "🚀", "🏆"],
+    "vip": ["👑", "💎", "⭐", "✨", "🏆", "🥂"],
+    "sold": ["🏷️", "💰", "💵", "✅", "🤝", "🛍️"],
+    "404": ["🚫", "❌", "⚠️", "❓", "💻", "🔧"],
+    "error": ["❌", "⚠️", "🚫", "❗", "💥", "🆘"],
+    "exit": ["🚪", "🚶", "🏃", "➡️", "🔙", "🛑"],
+    "door": ["🚪", "🏠", "🔑", "🔒", "🚶", "🪟"],
+    "check": ["✅", "✔️", "☑️", "👍", "🆗", "💯"],
+    "ok": ["🆗", "✅", "👍", "👌", "✔️", "💯"],
+    "like": ["👍", "❤️", "💖", "👏", "🔥", "🤩"],
+    "chat": ["💬", "🗨️", "💭", "📩", "📱", "🗣️"],
+    "message": ["💬", "📩", "✉️", "📨", "📱", "🔔"],
+    "telegram": ["✈️", "📨", "💬", "📩", "🚀", "🔵"],
+    "heart": ["❤️", "💖", "💕", "💗", "💓", "🤍", "🖤"],
+    "love": ["❤️", "😍", "🥰", "💖", "💕", "💘"],
+    "fire": ["🔥", "💥", "⚡", "✨", "💯", "🚀"],
+    "flame": ["🔥", "💥", "⚡", "🌶️", "✨", "💯"],
+    "spiral": ["🌀", "💫", "🔄", "🔃", "🌪️", "🌌"],
+    "swirl": ["🌀", "💫", "🔄", "🌪️", "✨", "🌊"],
+    "wheel": ["🎡", "⚙️", "🔄", "🌀", "🎯", "⭕"],
+    "sock": ["🧦", "👟", "🧤", "🧣", "👕", "🎁"],
+    "bottle": ["🍾", "🥂", "🍷", "🥤", "🧪", "💧"],
+    "censor": ["🤬", "💢", "😤", "😡", "💥", "🤐"],
+    "cool": ["😎", "🕶️", "🔥", "💯", "🤙", "✨"],
+    "glasses": ["🕶️", "😎", "👓", "🥽", "👀", "🧐"],
+    "film": ["🎞️", "🎬", "🎥", "📹", "📺", "🍿"],
+    "video": ["📹", "🎥", "🎬", "🎞️", "📺", "▶️"],
+    "record": ["⏺️", "🔴", "🎥", "🎙️", "📹", "⭕"],
+    "circle": ["⭕", "🔴", "🔵", "⚪", "⚫", "🔘"],
 }
 
-LETTER_ONLY_EMOJIS = ["🔤", "🔠", "🔡", "🅰️", "🅱️", "🆎", "🅾️"]
-
-DIGIT_MAP = {
-    "0": ["0️⃣", "🔢", "⭕", "🔵", "⚪"],
-    "1": ["1️⃣", "🥇", "☝️", "🔢", "🔵"],
-    "2": ["2️⃣", "🥈", "✌️", "🔢", "🔵"],
-    "3": ["3️⃣", "🥉", "🔢", "🔵", "🔺"],
-    "4": ["4️⃣", "🔢", "🍀", "🟦", "🔹"],
-    "5": ["5️⃣", "🖐", "🔢", "⭐", "🔵"],
-    "6": ["6️⃣", "🔢", "🎲", "🔵", "🔹"],
-    "7": ["7️⃣", "🎰", "🔢", "🍀", "⭐"],
-    "8": ["8️⃣", "🎱", "♾", "🔢", "🔵"],
-    "9": ["9️⃣", "🔢", "🔵", "🔹", "⭐"],
+DIGIT_EMOJIS = {
+    "0": ["0️⃣", "🔢", "⭕", "💯", "⚪", "⚫"],
+    "1": ["1️⃣", "🔢", "🥇", "☝️", "💯", "🔵"],
+    "2": ["2️⃣", "🔢", "🥈", "✌️", "💯", "🔵"],
+    "3": ["3️⃣", "🔢", "🥉", "🤟", "💯", "🔵"],
+    "4": ["4️⃣", "🔢", "🍀", "💯", "🔵", "🟦"],
+    "5": ["5️⃣", "🔢", "🖐️", "⭐", "💯", "🔵"],
+    "6": ["6️⃣", "🔢", "🎲", "💯", "🔵", "🟦"],
+    "7": ["7️⃣", "🔢", "🎰", "🍀", "💯", "🔵"],
+    "8": ["8️⃣", "🔢", "🎱", "♾️", "💯", "🔵"],
+    "9": ["9️⃣", "🔢", "💯", "🔵", "🟦", "⭐"],
 }
 
-ARROW_MAP = {
-    "up": ["⬆️", "🔼", "⏫", "☝️", "📈"],
-    "down": ["⬇️", "🔽", "⏬", "👇", "📉"],
-    "left": ["⬅️", "◀️", "⏪", "👈", "↩️"],
-    "right": ["➡️", "▶️", "⏩", "👉", "↪️"],
-    "up_right": ["↗️", "📈", "⬆️", "➡️", "🚀"],
-    "down_right": ["↘️", "📉", "⬇️", "➡️", "⤵️"],
-    "down_left": ["↙️", "⬇️", "⬅️", "📉", "↪️"],
-    "up_left": ["↖️", "⬆️", "⬅️", "📈", "⤴️"],
+LETTER_EMOJIS = ["🔤", "🔠", "🔡", "🅰️", "🅱️", "🆎", "🅾️"]
+
+ARROW_DIRS = {
+    "up": ["⬆️", "🔼", "⏫", "🔝", "⤴️", "☝️"],
+    "down": ["⬇️", "🔽", "⏬", "⤵️", "👇", "📥"],
+    "left": ["⬅️", "◀️", "⏪", "🔙", "↩️", "👈"],
+    "right": ["➡️", "▶️", "⏩", "🔜", "↪️", "👉"],
+    "up_right": ["↗️", "⬆️", "➡️", "📈", "🔝", "🚀"],
+    "down_right": ["↘️", "⬇️", "➡️", "📉", "⤵️", "👇"],
+    "down_left": ["↙️", "⬇️", "⬅️", "↩️", "👇", "◀️"],
+    "up_left": ["↖️", "⬆️", "⬅️", "🔙", "☝️", "◀️"],
 }
 
-def clean_emoji_for_telegram(ch: str) -> str | None:
-    if not ch:
-        return None
-    if ch in SAFE_TELEGRAM_EMOJIS:
-        return ch
-    stripped = ch.replace("\ufe0f", "")
-    if stripped in SAFE_TELEGRAM_EMOJIS:
-        return stripped
-    with_vs = stripped + "\ufe0f"
-    if with_vs in SAFE_TELEGRAM_EMOJIS:
-        return with_vs
+FALLBACK_GROUPS = [
+    ["😀", "😃", "😄", "😁", "😆", "😊", "🙂", "😉"],
+    ["😂", "🤣", "😆", "😹", "😄", "😁", "😜", "🤪"],
+    ["🥰", "😍", "🤩", "😘", "💖", "💕", "❤️", "😊"],
+    ["😢", "😭", "🥺", "😥", "😰", "💔", "😞", "😔"],
+    ["😡", "😠", "🤬", "😤", "💢", "👿", "💥", "🔥"],
+    ["😱", "😨", "😰", "😲", "😳", "🤯", "😯", "😮"],
+    ["😎", "🕶️", "🔥", "💯", "🤙", "😏", "✨", "⚡"],
+    ["❤️", "💖", "💕", "💗", "💓", "🤍", "🖤", "💘"],
+    ["👍", "👌", "🙌", "👏", "🤝", "✅", "💯", "🔥"],
+]
+
+
+def clean_emojis(raw_list: list[str]) -> list[str]:
+    result = []
+    seen = set()
+    for item in raw_list:
+        for ch in item:
+            if ch in ("\ufe0f", "\u200d", "\u20e3"):
+                continue
+            cand_keycap = ch + "\ufe0f\u20e3"
+            cand_fe0f = ch + "\ufe0f"
+            chosen = None
+            if cand_keycap in SAFE_TELEGRAM_EMOJIS:
+                chosen = cand_keycap
+            elif cand_fe0f in SAFE_TELEGRAM_EMOJIS:
+                chosen = cand_fe0f
+            elif ch in SAFE_TELEGRAM_EMOJIS:
+                chosen = ch
+            if chosen and chosen not in seen:
+                seen.add(chosen)
+                result.append(chosen)
+    return result
+
+
+def pad_to_range(emojis: list[str], fallback_seed: str = "😀", min_count: int = 6, max_count: int = 8) -> list[str]:
+    cleaned = clean_emojis(emojis)
+    if cleaned and all(e in LETTER_EMOJIS for e in cleaned):
+        for le in LETTER_EMOJIS:
+            if le not in cleaned:
+                cleaned.append(le)
+        return cleaned[:max_count]
+
+    if cleaned and any(e in ("0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣") for e in cleaned):
+        for d, lst in DIGIT_EMOJIS.items():
+            if lst[0] in cleaned:
+                for extra in lst:
+                    if extra not in cleaned:
+                        cleaned.append(extra)
+                return cleaned[:max_count]
+
+    if len(cleaned) < min_count:
+        seed_clean = clean_emojis([fallback_seed])
+        anchor = cleaned[0] if cleaned else (seed_clean[0] if seed_clean else "😀")
+        chosen_group = FALLBACK_GROUPS[0]
+        for grp in FALLBACK_GROUPS:
+            if anchor in grp:
+                chosen_group = grp
+                break
+        if anchor not in cleaned:
+            cleaned.insert(0, anchor)
+        for item in chosen_group:
+            if item not in cleaned:
+                cleaned.append(item)
+            if len(cleaned) >= min_count:
+                break
+    return cleaned[:max_count]
+
+
+def angle_to_arrow_dir(deg: float) -> str:
+    d = deg % 360
+    if d >= 337.5 or d < 22.5:
+        return "right"
+    if 22.5 <= d < 67.5:
+        return "down_right"
+    if 67.5 <= d < 112.5:
+        return "down"
+    if 112.5 <= d < 157.5:
+        return "down_left"
+    if 157.5 <= d < 202.5:
+        return "left"
+    if 202.5 <= d < 247.5:
+        return "up_left"
+    if 247.5 <= d < 292.5:
+        return "up"
+    return "up_right"
+
+
+def inspect_tgs_metadata(raw_bytes: bytes) -> dict:
+    info = {"texts": [], "names": [], "rotations": []}
+    try:
+        unpacked = gzip.decompress(raw_bytes)
+        data = json.loads(unpacked.decode("utf-8", errors="ignore"))
+    except Exception:
+        return info
+
+    def walk(obj):
+        if isinstance(obj, dict):
+            if "nm" in obj and isinstance(obj["nm"], str):
+                nm = obj["nm"].strip()
+                if nm and not nm.lower().startswith(("layer", "shape", "group", "fill", "stroke", "transform", "path", "trim")):
+                    info["names"].append(nm)
+            if "t" in obj and isinstance(obj["t"], dict):
+                d = obj["t"].get("d", {})
+                if isinstance(d, dict) and isinstance(d.get("k"), list):
+                    for kf in d["k"]:
+                        if isinstance(kf, dict) and isinstance(kf.get("s"), dict):
+                            txt = kf["s"].get("t")
+                            if isinstance(txt, str) and txt.strip():
+                                info["texts"].append(txt.strip())
+            if "ks" in obj and isinstance(obj["ks"], dict):
+                r_obj = obj["ks"].get("r")
+                if isinstance(r_obj, dict):
+                    k_val = r_obj.get("k")
+                    if isinstance(k_val, (int, float)):
+                        info["rotations"].append(float(k_val))
+                    elif isinstance(k_val, list) and k_val and isinstance(k_val[0], dict):
+                        s_val = k_val[0].get("s")
+                        if isinstance(s_val, list) and s_val and isinstance(s_val[0], (int, float)):
+                            info["rotations"].append(float(s_val[0]))
+            for v in obj.values():
+                walk(v)
+        elif isinstance(obj, list):
+            for it in obj:
+                walk(it)
+
+    walk(data)
+    return info
+
+
+def local_classify_tgs(meta: dict) -> list[str] | None:
+    all_tokens = " ".join(meta["texts"] + meta["names"]).lower()
+    raw_texts = [t.strip() for t in meta["texts"] if t.strip()]
+
+    for txt in raw_texts:
+        if len(txt) == 1 and txt in DIGIT_EMOJIS:
+            return DIGIT_EMOJIS[txt]
+        if len(txt) == 1 and txt.isalpha():
+            return LETTER_EMOJIS
+
+    clean_words = re.findall(r"[a-zа-яё0-9_]+", all_tokens)
+    for w in clean_words:
+        if w in DIGIT_EMOJIS and len(clean_words) <= 2:
+            return DIGIT_EMOJIS[w]
+
+    if "arrow" in all_tokens or "стрелк" in all_tokens:
+        if "up" in all_tokens and "right" in all_tokens:
+            return ARROW_DIRS["up_right"]
+        if "down" in all_tokens and "right" in all_tokens:
+            return ARROW_DIRS["down_right"]
+        if "down" in all_tokens and "left" in all_tokens:
+            return ARROW_DIRS["down_left"]
+        if "up" in all_tokens and "left" in all_tokens:
+            return ARROW_DIRS["up_left"]
+        if "up" in all_tokens:
+            return ARROW_DIRS["up"]
+        if "down" in all_tokens:
+            return ARROW_DIRS["down"]
+        if "left" in all_tokens:
+            return ARROW_DIRS["left"]
+        if "right" in all_tokens:
+            return ARROW_DIRS["right"]
+        non_zero_rots = [r for r in meta["rotations"] if abs(r % 360) > 1]
+        if non_zero_rots:
+            return ARROW_DIRS[angle_to_arrow_dir(non_zero_rots[0])]
+        return ARROW_DIRS["right"]
+
+    for kw, emojis in KEYWORD_MAP.items():
+        if re.search(rf"\b{re.escape(kw)}\b", all_tokens):
+            return emojis
+
     return None
 
-def extract_valid_emojis(text: str) -> list[str]:
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
-    res = []
-    seen = set()
-    i = 0
-    n = len(text)
-    while i < n:
-        matched = None
-        for length in (4, 3, 2, 1):
-            if i + length <= n:
-                chunk = text[i:i+length]
-                valid = clean_emoji_for_telegram(chunk)
-                if valid:
-                    matched = valid
-                    i += length
-                    break
-        if matched:
-            if matched not in seen:
-                seen.add(matched)
-                res.append(matched)
-        else:
-            i += 1
-    return res
 
-def extract_tgs_hints(tgs_bytes: bytes) -> str:
-    try:
-        raw = gzip.decompress(tgs_bytes).decode("utf-8", errors="ignore")
-        data = json.loads(raw)
-        hints = []
-        if isinstance(data, dict):
-            nm = str(data.get("nm", "")).strip()
-            if nm and not nm.lower().startswith("comp"):
-                hints.append(nm)
-            for layer in data.get("layers", []):
-                if isinstance(layer, dict):
-                    lnm = str(layer.get("nm", "")).strip()
-                    if lnm and not any(lnm.lower().startswith(p) for p in ("shape", "layer", "null", "pre-comp", "solid", "mask", "group", "ellipse", "rect", "path", "fill", "stroke")):
-                        hints.append(lnm)
-                    t_data = layer.get("t", {})
-                    if isinstance(t_data, dict):
-                        d_list = t_data.get("d", {}).get("k", [])
-                        for item in d_list:
-                            txt = str(item.get("s", {}).get("t", "")).strip()
-                            if txt:
-                                hints.append(f"text:{txt}")
-        unique_hints = []
-        seen = set()
-        for h in hints:
-            if h not in seen and len(h) <= 40:
-                seen.add(h)
-                unique_hints.append(h)
-        return ", ".join(unique_hints[:8])
-    except Exception:
-        return ""
-
-def analyze_arrow_direction_from_image(img_bytes: bytes) -> str | None:
-    try:
-        im = Image.open(BytesIO(img_bytes)).convert("RGBA")
-        alpha = im.split()[3]
-        bbox = alpha.getbbox()
-        if not bbox:
-            return None
-        cropped = alpha.crop(bbox)
-        w, h = cropped.size
-        if w < 10 or h < 10:
-            return None
-        cx, cy = w / 2.0, h / 2.0
-        # Compute weighted centroid of non-transparent pixels
-        pixels = cropped.load()
-        total_w = 0.0
-        sum_x = 0.0
-        sum_y = 0.0
-        for y in range(h):
-            for x in range(w):
-                a = pixels[x, y]
-                if a > 40:
-                    sum_x += x * a
-                    sum_y += y * a
-                    total_w += a
-        if total_w == 0:
-            return None
-        wx = (sum_x / total_w - cx) / (w / 2.0)
-        wy = (sum_y / total_w - cy) / (h / 2.0)
-        # Arrowhead is denser than shaft, so center of mass shifts toward the tip
-        if abs(wx) < 0.06 and abs(wy) < 0.06:
-            return None
-        if abs(wx) > abs(wy) * 1.6:
-            return "right" if wx > 0 else "left"
-        if abs(wy) > abs(wx) * 1.6:
-            return "down" if wy > 0 else "up"
-        if wx > 0 and wy < 0:
-            return "up_right"
-        if wx > 0 and wy > 0:
-            return "down_right"
-        if wx < 0 and wy > 0:
-            return "down_left"
-        return "up_left"
-    except Exception:
-        return None
-
-def prepare_preview_jpeg(img_bytes: bytes) -> bytes:
-    im = Image.open(BytesIO(img_bytes)).convert("RGBA")
-    bg = Image.new("RGBA", im.size, (150, 150, 150, 255))
-    combined = Image.alpha_composite(bg, im).convert("RGB")
-    combined = ImageOps.contain(combined, (160, 160))
-    out = BytesIO()
-    combined.save(out, format="JPEG", quality=85)
-    return out.getvalue()
-
-def classify_item_strictly(base_emoji: str, tgs_hint: str, img_bytes: bytes) -> tuple[str, list[str] | None]:
-    hint_low = tgs_hint.lower()
-    clean_base = clean_emoji_for_telegram(base_emoji) or ""
-
-    # 1. Check strict digits 0-9
-    digit_match = re.search(r"(?:text:|digit|num|^|)([0-9])(?:|$)", hint_low)
-    if digit_match:
-        d = digit_match.group(1)
-        return "digit", DIGIT_MAP[d]
-    for d_str, d_emo in [("0", "0️⃣"), ("1", "1️⃣"), ("2", "2️⃣"), ("3", "3️⃣"), ("4", "4️⃣"),
-                         ("5", "5️⃣"), ("6", "6️⃣"), ("7", "7️⃣"), ("8", "8️⃣"), ("9", "9️⃣")]:
-        if clean_base == d_emo:
-            return "digit", DIGIT_MAP[d_str]
-
-    # 2. Check strict single letters (Latin/Cyrillic)
-    letter_match = re.search(r"text:([a-zA-Zа-яА-ЯёЁ])(?:|$)", tgs_hint)
-    if letter_match:
-        return "letter", LETTER_ONLY_EMOJIS
-
-    # 3. Check arrows
-    arrow_bases = {
-        "⬆️": "up", "🔼": "up", "⏫": "up",
-        "⬇️": "down", "🔽": "down", "⏬": "down",
-        "⬅️": "left", "◀️": "left", "⏪": "left",
-        "➡️": "right", "▶️": "right", "⏩": "right",
-        "↗️": "up_right", "↘️": "down_right", "↙️": "down_left", "↖️": "up_left",
-    }
-    if clean_base in arrow_bases or "arrow" in hint_low or "стрел" in hint_low:
-        visual_dir = analyze_arrow_direction_from_image(img_bytes)
-        direction = visual_dir or arrow_bases.get(clean_base, "down")
-        return "arrow", ARROW_MAP[direction]
-
-    # 4. Check hearts explicitly
-    heart_bases = {"❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", "💔", "❣️", "💕", "💞", "💓", "💗", "💖", "💘", "💝", "💟", "♥️"}
-    if clean_base in heart_bases or "heart" in hint_low or "love" in hint_low or "серд" in hint_low:
-        return "heart", ["❤️", "🤍", "🖤", "💕", "💖", "💓", "💘"]
-
-    return "general", None
-
-async def get_available_models(session: ClientSession) -> tuple[list[str], list[str]]:
+async def pick_groq_model(session: ClientSession) -> str:
     url = "https://api.groq.com/openai/v1/models"
     headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
-    vision_models = []
-    text_models = []
     try:
         async with session.get(url, headers=headers, timeout=15) as resp:
             if resp.status == 200:
                 data = await resp.json()
-                for m in data.get("data", []):
-                    mid = m.get("id", "")
-                    low = mid.lower()
-                    if any(skip in low for skip in ("whisper", "guard", "tts", "orpheus", "muse", "compound")):
-                        continue
-                    if "vision" in low or "llama-4" in low or "qwen3.8" in low or "vl" in low:
-                        vision_models.append(mid)
-                    else:
-                        text_models.append(mid)
-    except Exception as e:
-        logging.warning(f"Failed to fetch models: {e}")
+                ids = [m["id"] for m in data.get("data", []) if isinstance(m.get("id"), str)]
+                filtered = [
+                    m for m in ids
+                    if not any(bad in m.lower() for bad in ("whisper", "guard", "orpheus", "muse", "tts"))
+                ]
+                for pref in ("qwen/qwen3.8-27b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "openai/gpt-oss-120b"):
+                    if pref in filtered:
+                        return pref
+                if filtered:
+                    return filtered[0]
+    except Exception:
+        pass
+    return "llama-3.3-70b-versatile"
 
-    # Prioritize best models
-    preferred_text = ["qwen/qwen3.8-27b", "llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]
-    ordered_text = [m for m in preferred_text if m in text_models] + [m for m in text_models if m not in preferred_text]
-    if not ordered_text:
-        ordered_text = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
-    return vision_models, ordered_text
 
-async def analyze_single_item_with_ai(
-    session: ClientSession,
-    vision_models: list[str],
-    text_models: list[str],
-    pack_title: str,
-    idx: int,
-    base_emoji: str,
-    tgs_hint: str,
-    jpeg_bytes: bytes | None,
-) -> list[str]:
+async def batch_ai_classify(session: ClientSession, model: str, items_desc: list[dict]) -> dict[int, list[str]]:
+    if not items_desc:
+        return {}
+
+    lines = []
+    for it in items_desc:
+        lines.append(f"{it['idx']}: base={it['base']} | clues={it['clues']}")
+    prompt = (
+        "You assign 6 to 8 relevant standard Unicode emojis for each Telegram sticker/icon item.\n"
+        "Strict rules:\n"
+        "- Look closely at 'clues' (extracted text/layer names/rotation from TGS animation) and 'base'.\n"
+        "- NEVER assign digit emojis (0-9) to regular icons, houses, butterflies, spiders, cameras, rockets, etc.\n"
+        "- Only assign digit emojis if the item is literally a number 0-9.\n"
+        "- Only assign letter emojis (🔤🔠🔡🅰️🅱️🆎🅾️) if the item is a single alphabet letter.\n"
+        "- For arrows, match the exact direction (⬆️⬇️⬅️➡️↗️↘️↙️↖️).\n"
+        "- Output ONLY lines in exact format: NUMBER: emoji1 emoji2 emoji3 emoji4 emoji5 emoji6\n"
+        "- No explanations, no <think> tags, no extra text.\n\n"
+        "Items:\n" + "\n".join(lines)
+    )
+
+    url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "Content-Type": "application/json",
     }
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.2,
+        "max_tokens": 900,
+    }
 
-    prompt = (
-        f"You are analyzing sticker/emoji #{idx} from Telegram pack '{pack_title}'.\n"
-        f"Original tag: '{base_emoji}'. Internal animation/layer metadata: '{tgs_hint or 'none'}'.\n"
-        "Look closely at the image (if attached) and metadata. Identify the EXACT object, symbol, punctuation mark, "
-        "emotion, or action depicted (for example: spiral/cyclone, checkmark, dollar sign, censorship/angry cloud, "
-        "sunglasses/eyes, fire/flame, airplane, heart, exclamation mark, question mark, laugh, cry, etc.).\n"
-        "Rules:\n"
-        "1. Return ONLY 6 to 8 relevant standard Unicode emojis in a single line without spaces or text.\n"
-        "2. NEVER output digit emojis (0️⃣-9️⃣, 🔟) or letter emojis (🔤, 🅰️) unless the image is literally a number or a letter!\n"
-        "3. Match the exact visual meaning first, then related synonyms."
-    )
+    for attempt in range(4):
+        try:
+            async with session.post(url, json=payload, headers=headers, timeout=30) as resp:
+                if resp.status == 429:
+                    await asyncio.sleep(3 + attempt * 2)
+                    continue
+                if resp.status != 200:
+                    await asyncio.sleep(1.5)
+                    continue
+                data = await resp.json()
+                raw_text = data["choices"][0]["message"]["content"]
+                raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL)
+                parsed: dict[int, list[str]] = {}
+                for line in raw_text.splitlines():
+                    m = re.match(r"^\s*(\d+)\s*[:\-]\s*(.+)$", line.strip())
+                    if m:
+                        idx_num = int(m.group(1))
+                        emo_part = m.group(2)
+                        chars = list(emo_part)
+                        cleaned = clean_emojis(chars)
+                        if cleaned:
+                            parsed[idx_num] = cleaned
+                if parsed:
+                    return parsed
+        except Exception:
+            await asyncio.sleep(1.5)
+    return {}
 
-    # Try vision model first if available and image exists
-    if vision_models and jpeg_bytes:
-        b64 = base64.b64encode(jpeg_bytes).decode("utf-8")
-        for v_model in vision_models[:2]:
-            payload = {
-                "model": v_model,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                        ],
-                    }
-                ],
-                "temperature": 0.2,
-                "max_tokens": 120,
-            }
-            for attempt in range(3):
-                try:
-                    async with session.post("https://api.groq.com/openai/v1/chat/completions", json=payload, headers=headers, timeout=20) as resp:
-                        if resp.status == 200:
-                            data = await resp.json()
-                            raw_txt = data["choices"][0]["message"]["content"]
-                            emojis = extract_valid_emojis(raw_txt)
-                            if len(emojis) >= 3:
-                                return emojis[:8]
-                            break
-                        elif resp.status == 429:
-                            await asyncio.sleep(2.5 * (attempt + 1))
-                        else:
-                            break
-                except Exception:
-                    await asyncio.sleep(1.0)
 
-    # Fallback to smart text reasoning using metadata + base emoji + pack context
-    for t_model in text_models[:3]:
-        payload = {
-            "model": t_model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2,
-            "max_tokens": 120,
-        }
-        for attempt in range(3):
-            try:
-                async with session.post("https://api.groq.com/openai/v1/chat/completions", json=payload, headers=headers, timeout=20) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        raw_txt = data["choices"][0]["message"]["content"]
-                        emojis = extract_valid_emojis(raw_txt)
-                        if len(emojis) >= 3:
-                            return emojis[:8]
-                        break
-                    elif resp.status == 429:
-                        await asyncio.sleep(2.5 * (attempt + 1))
-                    else:
-                        break
-            except Exception:
-                await asyncio.sleep(1.0)
+def detect_format(sticker) -> str:
+    if sticker.is_animated:
+        return "animated"
+    if sticker.is_video:
+        return "video"
+    return "static"
 
-    clean_b = clean_emoji_for_telegram(base_emoji)
-    return [clean_b] if clean_b else ["😀"]
 
-def is_authorized(message: Message) -> bool:
-    return message.from_user and message.from_user.id == ALLOWED_USER_ID
+@dp.message(F.from_user.id != ALLOWED_USER_ID)
+async def deny_strangers(message: Message):
+    await message.answer("⛔️ Доступ запрещён, это частный бот.")
+
 
 @dp.message(F.text == "/start")
 async def cmd_start(message: Message):
-    if not is_authorized(message):
-        await message.answer("⛔️ Доступ запрещён, это частный бот.")
-        return
     await message.answer(
         "Привет! Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).\n\n"
-        "Я сделаю копию с чистым названием и индивидуально разберу каждый элемент!"
+        "Я сделаю копию с чистым названием и подберу по 6–8 точных смайликов к каждому элементу!"
     )
+
 
 @dp.message(F.text.contains("t.me/addemoji/") | F.text.contains("t.me/addstickers/"))
 async def clone_pack(message: Message):
-    if not is_authorized(message):
-        await message.answer("⛔️ Доступ запрещён, это частный бот.")
-        return
-
     match = re.search(r"t\.me/(?:addemoji|addstickers)/([a-zA-Z0-9_]+)", message.text)
     if not match:
         await message.reply("Не удалось распознать ссылку на набор.")
@@ -456,102 +421,78 @@ async def clone_pack(message: Message):
     try:
         sticker_set = await bot.get_sticker_set(name=source_pack_name)
     except Exception as e:
-        await status_msg.edit_text(f"Не удалось загрузить пак. Ошибка: {e}")
+        await status_msg.edit_text(f"Не удалось загрузить пак: {e}")
         return
 
     total = len(sticker_set.stickers)
-    await status_msg.edit_text(f"Найдено элементов: {total}. Загружаю и разбираю каждый элемент...")
+    await status_msg.edit_text(f"Найдено элементов: {total}. Анализирую TGS и подбираю смайлики...")
 
-    items_data = []
-    for idx, item in enumerate(sticker_set.stickers, 1):
-        tgs_hint = ""
-        thumb_bytes = b""
+    results_map: dict[int, list[str]] = {}
+    ai_queue: list[dict] = []
+
+    for idx, item in enumerate(sticker_set.stickers):
+        base_emo = item.emoji or "😀"
+        meta = {"texts": [], "names": [], "rotations": []}
 
         if item.is_animated:
             try:
-                tgs_io = BytesIO()
-                await bot.download(item.file_id, destination=tgs_io)
-                tgs_hint = extract_tgs_hints(tgs_io.getvalue())
+                bio = BytesIO()
+                await bot.download(item, destination=bio)
+                meta = inspect_tgs_metadata(bio.getvalue())
             except Exception:
                 pass
 
-        try:
-            target_file = item.thumbnail if item.thumbnail else (item if not item.is_animated and not item.is_video else None)
-            if target_file:
-                img_io = BytesIO()
-                await bot.download(target_file, destination=img_io)
-                thumb_bytes = img_io.getvalue()
-        except Exception:
-            pass
+        local_hit = local_classify_tgs(meta)
+        if local_hit:
+            results_map[idx] = pad_to_range(local_hit, base_emo)
+        else:
+            clues_parts = []
+            if meta["texts"]:
+                clues_parts.append("text=" + ",".join(meta["texts"][:4]))
+            if meta["names"]:
+                clues_parts.append("layers=" + ",".join(meta["names"][:6]))
+            if meta["rotations"]:
+                non_z = [round(r % 360, 1) for r in meta["rotations"] if abs(r % 360) > 1]
+                if non_z:
+                    clues_parts.append(f"rot={non_z[0]}deg")
+            clues_str = "; ".join(clues_parts) if clues_parts else "animated_icon"
+            ai_queue.append({"idx": idx, "base": base_emo, "clues": clues_str})
 
-        items_data.append({
-            "idx": idx,
-            "item": item,
-            "base_emoji": item.emoji or "😀",
-            "tgs_hint": tgs_hint,
-            "thumb_bytes": thumb_bytes,
-        })
+    if ai_queue and GROQ_API_KEY:
+        async with ClientSession() as session:
+            model = await pick_groq_model(session)
+            batch_size = 20
+            for start in range(0, len(ai_queue), batch_size):
+                chunk = ai_queue[start : start + batch_size]
+                ai_res = await batch_ai_classify(session, model, chunk)
+                for it in chunk:
+                    i = it["idx"]
+                    if i in ai_res:
+                        results_map[i] = pad_to_range(ai_res[i], it["base"])
+                    else:
+                        results_map[i] = pad_to_range([it["base"]], it["base"])
+                if len(ai_queue) > batch_size:
+                    await asyncio.sleep(1.2)
 
-    await status_msg.edit_text(f"Анализирую каждый из {total} элементов индивидуально...")
+    for idx, item in enumerate(sticker_set.stickers):
+        if idx not in results_map:
+            base_emo = item.emoji or "😀"
+            results_map[idx] = pad_to_range([base_emo], base_emo)
 
     input_stickers = []
-    async with ClientSession() as session:
-        vision_models, text_models = await get_available_models(session)
-
-        for entry in items_data:
-            idx = entry["idx"]
-            item = entry["item"]
-            base_emoji = entry["base_emoji"]
-            tgs_hint = entry["tgs_hint"]
-            thumb_bytes = entry["thumb_bytes"]
-
-            category, fixed_emojis = classify_item_strictly(base_emoji, tgs_hint, thumb_bytes)
-            if fixed_emojis:
-                final_emojis = fixed_emojis
-            else:
-                jpeg_bytes = None
-                if thumb_bytes:
-                    try:
-                        jpeg_bytes = prepare_preview_jpeg(thumb_bytes)
-                    except Exception:
-                        jpeg_bytes = None
-
-                final_emojis = await analyze_single_item_with_ai(
-                    session=session,
-                    vision_models=vision_models,
-                    text_models=text_models,
-                    pack_title=sticker_set.title,
-                    idx=idx,
-                    base_emoji=base_emoji,
-                    tgs_hint=tgs_hint,
-                    jpeg_bytes=jpeg_bytes,
-                )
-                await asyncio.sleep(0.8)
-
-            # Ensure clean valid emojis for Telegram
-            cleaned = []
-            for em in final_emojis:
-                c = clean_emoji_for_telegram(em)
-                if c and c not in cleaned:
-                    cleaned.append(c)
-            if not cleaned:
-                fallback = clean_emoji_for_telegram(base_emoji) or "😀"
-                cleaned = [fallback]
-
-            fmt = "animated" if item.is_animated else ("video" if item.is_video else "static")
-            input_stickers.append(
-                InputSticker(
-                    sticker=item.file_id,
-                    format=fmt,
-                    emoji_list=cleaned[:8],
-                )
+    for idx, item in enumerate(sticker_set.stickers):
+        final_emojis = clean_emojis(results_map[idx])
+        if not final_emojis:
+            final_emojis = ["😀", "😃", "😄", "😁", "😆", "😊"]
+        input_stickers.append(
+            InputSticker(
+                sticker=item.file_id,
+                format=detect_format(item),
+                emoji_list=final_emojis[:8],
             )
+        )
 
-            if idx % 10 == 0 or idx == total:
-                try:
-                    await status_msg.edit_text(f"Разобрано индивидуально: {idx} из {total}...")
-                except Exception:
-                    pass
+    await status_msg.edit_text(f"Собираю набор в Telegram ({total} шт.)...")
 
     bot_info = await bot.get_me()
     new_pack_name = f"pack_{int(time.time())}_by_{bot_info.username}"
@@ -584,29 +525,31 @@ async def clone_pack(message: Message):
                     break
                 except TelegramRetryAfter as e:
                     await asyncio.sleep(e.retry_after + 1)
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.6)
 
         prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
         await status_msg.edit_text(
             f"✅ Готово! Набор создан ({total} шт.):\nhttps://t.me/{prefix}/{new_pack_name}"
         )
-
     except Exception as e:
         await status_msg.edit_text(f"❌ Ошибка при сборке пака:\n{e}")
 
+
 async def handle_ping(request):
     return web.Response(text="Podbor4ik is running!")
+
 
 async def self_ping_loop():
     await asyncio.sleep(30)
     async with ClientSession() as session:
         while True:
             try:
-                async with session.get(SELF_URL, timeout=10) as resp:
-                    logging.info(f"Self-ping status: {resp.status}")
-            except Exception as e:
-                logging.warning(f"Self-ping failed: {e}")
+                async with session.get(SELF_PING_URL, timeout=10):
+                    pass
+            except Exception:
+                pass
             await asyncio.sleep(600)
+
 
 async def start_web_server():
     app = web.Application()
@@ -617,12 +560,14 @@ async def start_web_server():
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
 
+
 async def main():
     await start_web_server()
     asyncio.create_task(self_ping_loop())
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Bot started successfully!")
+    logging.info("Podbor4ik started!")
     await dp.start_polling(bot)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
