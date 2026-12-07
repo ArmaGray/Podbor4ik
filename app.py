@@ -10,91 +10,71 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import Message, InputSticker
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s"
-)
+logging.basicConfig(level=logging.INFO)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 
-if not BOT_TOKEN:
-    logging.error("CRITICAL: BOT_TOKEN is not set in Render Environment Variables!")
-if not OPENROUTER_API_KEY:
-    logging.error("CRITICAL: OPENROUTER_API_KEY is not set in Render Environment Variables!")
-
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-OPENROUTER_HOST = "openrouter.ai"
-OPENROUTER_PATH = "/api/v1/chat/completions"
-
-FREE_MODELS = [
+MODELS = [
     "google/gemini-2.0-flash-lite-preview-02-05:free",
     "google/gemini-2.0-flash-exp:free",
     "qwen/qwen2.5-vl-72b-instruct:free",
 ]
 
 async def get_emojis_from_ai(session: ClientSession, image_bytes: bytes) -> tuple[list[str], str]:
-    if not OPENROUTER_API_KEY:
-        return ["😀"], "OPENROUTER_API_KEY не задан в Render"
-
     b64_img = base64.b64encode(image_bytes).decode("utf-8")
-    url = f"https://{OPENROUTER_HOST}{OPENROUTER_PATH}"
+    url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
         "Content-Type": "application/json",
     }
-
-    last_error = ""
-    for model_name in FREE_MODELS:
-        payload = {
-            "model": model_name,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": (
-                                "Look at this sticker or emoji (consider both image and text). "
-                                "Return ONLY 5 to 10 most fitting standard Unicode emojis in a row "
-                                "without spaces, words, or punctuation."
-                            ),
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/webp;base64,{b64_img}"},
-                        },
-                    ],
-                }
-            ],
-        }
+    last_err = ""
+    for model_name in MODELS:
         try:
+            payload = {
+                "model": model_name,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "Look at this sticker or emoji (consider both image and text). "
+                                    "Return ONLY 5 to 10 most fitting standard Unicode emojis in a row "
+                                    "without spaces, words, or punctuation."
+                                ),
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/webp;base64,{b64_img}"},
+                            },
+                        ],
+                    }
+                ],
+            }
             async with session.post(url, json=payload, headers=headers, timeout=25) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    choices = data.get("choices") or []
-                    if choices:
-                        text = (choices[0].get("message", {}).get("content") or "").strip()
-                        seen = set()
-                        unique_emojis = []
-                        for ch in text:
-                            if ord(ch) > 1000 and ch not in seen:
-                                seen.add(ch)
-                                unique_emojis.append(ch)
-                        if unique_emojis:
-                            return unique_emojis[:10], ""
-                        last_error = f"{model_name}: пустой ответ"
-                    else:
-                        last_error = f"{model_name}: нет choices в ответе"
-                else:
+                if resp.status != 200:
                     err_text = await resp.text()
-                    last_error = f"{model_name} HTTP {resp.status}: {err_text[:100]}"
+                    last_err = f"{model_name} HTTP {resp.status}: {err_text[:100]}"
+                    continue
+                data = await resp.json()
+                text = data["choices"][0]["message"]["content"].strip()
+                seen = set()
+                unique_emojis = []
+                for ch in text:
+                    if ord(ch) > 1000 and ch not in seen:
+                        seen.add(ch)
+                        unique_emojis.append(ch)
+                if unique_emojis:
+                    return unique_emojis[:10], ""
+                last_err = f"{model_name}: empty response"
         except Exception as e:
-            last_error = f"{model_name}: {e}"
-
-    return ["😀"], last_error or "Не удалось получить ответ ни от одной модели"
+            last_err = f"{model_name}: {e}"
+    return ["😀"], last_err
 
 def detect_format(sticker) -> str:
     if sticker.is_animated:
@@ -105,17 +85,15 @@ def detect_format(sticker) -> str:
 
 @dp.message(F.text == "/start")
 async def cmd_start(message: Message):
-    logging.info(f"Received /start from user {message.from_user.id}")
     await message.answer(
-        "Привет! Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).
-
-"
-        "Я сделаю копию без обрезок и подберу до 10 стандартных эмодзи к каждому элементу!"
+        "Привет! Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...)."
+        + chr(10)
+        + chr(10)
+        + "Я сделаю копию без обрезок и подберу до 10 стандартных эмодзи к каждому элементу!"
     )
 
 @dp.message(F.text.contains("t.me/addemoji/") | F.text.contains("t.me/addstickers/"))
 async def clone_pack(message: Message):
-    logging.info(f"Received pack link from user {message.from_user.id}: {message.text}")
     match = re.search(r"t\.me/(?:addemoji|addstickers)/([a-zA-Z0-9_]+)", message.text)
     if not match:
         await message.reply("Не удалось распознать ссылку на набор.")
@@ -146,11 +124,8 @@ async def clone_pack(message: Message):
 
             if idx == 1 and ai_err:
                 await status_msg.edit_text(
-                    f"❌ Ошибка OpenRouter на первом элементе:
-`{ai_err}`
-
-"
-                    "Проверьте переменную OPENROUTER_API_KEY в Render!"
+                    f"❌ Ошибка OpenRouter:\n`{ai_err}`\n\n"
+                    "Проверьте переменную OPENROUTER_API_KEY в настройках Render!"
                 )
                 return
 
@@ -225,7 +200,6 @@ async def clone_pack(message: Message):
         )
 
     except Exception as e:
-        logging.exception("Error while creating sticker set")
         await status_msg.edit_text(f"❌ Ошибка при сборке пака:\n{e}")
 
 async def handle_ping(request):
@@ -239,13 +213,11 @@ async def start_web_server():
     port = int(os.environ.get("PORT", 10000))
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
-    logging.info(f"Web server listening on port {port}")
 
 async def main():
     await start_web_server()
     await bot.delete_webhook(drop_pending_updates=True)
-    me = await bot.get_me()
-    logging.info(f"Bot @{me.username} started successfully!")
+    logging.info("Bot started successfully!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
