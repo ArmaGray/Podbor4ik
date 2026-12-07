@@ -8,7 +8,7 @@ import re
 import time
 from io import BytesIO
 from aiohttp import web, ClientSession
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import Message, InputSticker
@@ -17,239 +17,241 @@ logging.basicConfig(level=logging.INFO)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 API_KEY = (os.environ.get("GROQ_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or "").strip()
-ALLOWED_USER_ID = int(os.environ.get("ALLOWED_USER_ID", "473133388"))
+ALLOWED_USER_ID = 473133388
+SELF_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://podbor4ik.onrender.com").strip()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
 SAFE_TELEGRAM_EMOJIS = set(
-    "😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😙😋😛😜🤪😝🤑🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬🤥😌😔😪🤤😴😷🤒🤕🤢🤮🤧🥵🥶🥴😵🤯🤠🥳😎🤓🧐😕😟🙁😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤬😈👿💀☠💩🤡👹👺👻👽👾🤖😺😸😹😻😼😽🙀😿😾🙈🙉🙊💋💌💘💝💖💗💓💞💕💟❣💔❤🧡💛💚💙💜🤎🖤🤍💯💢💥💫💦💨🕳💣💬👁🗨🗯💭💤👋🤚🖐✋🖖👌🤏✌🤞🤟🤘🤙👈👉👆🖕👇☝👍👎✊👊🤛🤜👏🙌👐🤲🤝🙏✍💅🤳💪🦾🦿🦵🦶👂🦻👃🧠🦷🦴👀👁👅👄👶🧒🧑👱👨🧔👩🧓👴👵🙍🙎🙅🙆💁🙋🧏🙇🤦🤷👮🕵💂👷🤴👸👳👲🧕🤵👰🤰🤱👼🎅🤶🦸🦹🧙🧚🧛🧜🧝🧞🧟💆💇🚶🏃💃🕺🕴👯🧖🧗🤺🏇⛷🏂🏌🏄🚣🏊⛹🏋🚴🚵🤸🤼🤽🤾🤹🧘🛀🛌👭👫👬💏💑👪🗣👤👥👣🦰🦱🦳🦲🐵🐒🦍🦧🐶🐕🦮🐕‍🦺🐩🐺🦊🦝🐱🐈🦁🐯🐅🐆🐴🐎🦄🦓🦌🐮🐂🐃🐄🐷🐖🐗🐽🐏🐑🐐🐪🐫🦙🦒🐘🦏🦛🐭🐁🐀🐹🐰🐇🐿🦔🦇🐻🐨🐼🦥🦦🦨🦘🦡🐾🦃🐔🐓🐣🐤🐥🐦🐧🕊🦅🦆🦢🦉🦩🦚🦜🐸🐊🐢🦎🐍🐲🐉🦕🦖🐳🐋🐬🐟🐠🐡🦈🐙🐚🐌🦋🐛🐜🐝🐞🦗🕷🕸🦂🦟🦠💐🌸💮🏵🌹🥀🌺🌻🌼🌷🌱🌲🌳🌴🌵🌾🌿☘🍀🍁🍂🍃🍇🍈🍉🍊🍋🍌🍍🥭🍎🍏🍐🍑🍒🍓🥝🍅🥥🥑🍆🥔🥕🌽🌶🥒🥬🥦🧄🧅🍄🥜🌰🍞🥐🥖🥨🥯🥞🧇🧀🍖🍗🥩🥓🍔🍟🍕🌭🥪🌮🌯🥙🧆🥚🍳🥘🍲🥣🥗🍿🧈🧂🥫🍱🍘🍙🍚🍛🍜🍝🍠🍢🍣🍤🍥🥮🍡🥟🥠🥡🦀🦞🦐🦑🦪🍦🍧🍨🍩🍪🎂🍰🧁🥧🍫🍬🍭🍮🍯🍼🥛☕🍵🍶🍾🍷🍸🍹🍺🍻🥂🥃🥤🧃🧉🧊🥢🍽🍴🥄🔪🏺🌍🌎🌏🌐🗺🗾🧭🏔⛰🌋🗻🏕🏖🏜🏝🏞🏟🏛🏗🧱🏘🏚🏠🏡🏢🏣🏤🏥🏦🏨🏩🏪🏫🏬🏭🏯🏰💒🗼🗽⛪🕌🛕🕍⛩🕋⛲⛺🌁🌃🏙🌄🌅🌆🌇🌉♨🎠🎡🎢💈🎪🚂🚃🚄🚅🚆🚇🚈🚉🚊🚝🚞🚋🚌🚍🚎🚐🚑🚒🚓🚔🚕🚖🚗🚘🚙🚚🚛🚜🏎🏍🛵🦽🦼🛺🚲🛴🛹🚏🛣🛤🛢⛽🚨🚥🚦🛑🚧⚓⛵🛶🚤🛳⛴🛥🚢✈🛩🛫🛬🪂💺🚁🚟🚠🚡🛰🚀🛸🛎🧳⌛⏳⌚⏰⏱⏲🕰🕛🕧🕐🕜🕑🕝🕒🕞🕓🕟🕔🕠🕕🕡🕖🕢🕗🕣🕘🕤🕙🕥🕚🕦🌑🌒🌓🌔🌕🌖🌗🌘🌙🌚🌛🌜🌡☀🌝🌞🪐⭐🌟🌠🌌☁⛅⛈🌤🌥🌦🌧🌨🌩🌪🌫🌬🌀🌈🌂☂☔⛱⚡❄☃⛄☄🔥💧🌊🎃🎄🎆🎇🧨✨🎈🎉🎊🎋🎍🎎🎏🎐🎑🧧🎀🎁🎗🎟🎫🎖🏆🏅🥇🥈🥉⚽⚾🥎🏀🏐🏈🏉🎾🥏🎳🏏🏑🏒🥍🏓🏸🥊🥋🥅⛳⛸🎣🤿🎽🎿🛷🥌🎯🪀🪁🎱🔮🧿🎮🕹🎰🎲🧩🧸♠♥♦♣♟🃏🀄🎴🎭🖼🎨🧵🧶👓🕶🥽🥼🦺👔👕👖🧣🧤🧥🧦👗👘🥻🩱🩲🩳👙👚👛👜👝🛍🎒👞👟🥾🥿👠👡🩰👢👑👒🎩🎓🧢⛑📿💄💍💎🔇🔈🔉🔊📢📣📯🔔🔕🎼🎵🎶🎙🎚🎛🎤🎧📻🎷🎸🎹🎺🎻🪕🥁📱📲☎📞📟📠🔋🔌💻🖥🖨⌨🖱🖲💽💾💿📀🧮🎥🎞📽🎬📺📷📸📹📼🔍🔎🕯💡🔦🏮🪔📔📕📖📗📘📙📚📓📒📃📜📄📰🗞📑🔖🏷💰💴💵💶💷💸💳🧾💹✉📧📨📩📤📥📦📫📪📬📭📮🗳✏✒🖋🖊🖌🖍📝💼📁📂🗂📅📆🗒🗓📇📈📉📊📋📌📍📎🖇📏📐✂🗃🗄🗑🔒🔓🔏🔐🔑🗝🔨🪓⛏⚒🛠🗡⚔🔫🏹🛡🔧🔩⚙🗜⚖🦯🔗⛓🧰🧲⚗🧪🧫🧬🔬🔭📡💉🩸💊🩹🩺🚪🛏🛋🪑🚽🚿🛁🪒🧴🧷🧹🧺🧻🧼🧽🧯🛒🚬⚰⚱🗿🏧🚮🚰♿🚹🚺🚻🚼🚾🛂🛃🛄🛅⚠🚸⛔🚫🚳🚭🚯🚱🚷📵🔞☢☣⬆↗➡↘⬇↙⬅↖↕↔↩↪⤴⤵🔃🔄🔙🔚🔛🔜🔝🛐⚛🕉✡☸☯✝☦☪☮🕎🔯♈♉♊♋♌♍♎♏♐♑♒♓⛎🔀🔁🔂▶⏩⏭⏯◀⏪⏮🔼⏫🔽⏬⏸⏹⏺⏏🎦🔅🔆📶📳📴♀♂⚧✖➕➖➗♾‼⁉❓❔❕❗〰💱💲⚕♻⚜🔱📛🔰⭕✅☑✔❌❎➰➿〽✳✴❇©®™🔟🔠🔡🔢🔣🔤🅰🆎🅱🆑🆒🆓ℹ🆔Ⓜ🆕🆖🅾🆗🅿🆘🆙🆚🈁🈂🈷🈶🈯🉐🈹🈚🈲🉑🈸🈴🈳㊗㊙🈺🈵🔴🟠🟡🟢🔵🟣🟤⚫⚪🟥🟧🟨🟩🟦🟪🟫⬛⬜◼◻◾◽▪▫🔶🔷🔸🔹🔺🔻💠🔘🔲🔳🏁🚩🏴🏳🏳️‍🌈🏴‍☠️"
+    "😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😙🥲😋😛😜🤪😝🤑🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬🤥😌😔😪🤤😴😷🤒🤕🤢🤮🤧🥵🥶🥴😵🤯🤠🥳🥸😎🤓🧐😕😟🙁😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤬😈👿💀☠️💩🤡👹👺👻👽👾🤖😺😸😹😻😼😽🙀😿😾💋💌💘💝💖💗💓💞💕💟💔❤️🧡💛💚💙💜🤎🖤🤍💯💢💥💫💦💨🕳️💣💬🗨️🗯️💭💤👋🤚🖐️✋🖖👌🤌🤏✌️🤞🤟🤘🤙👈👉👆🖕👇☝️👍👎✊👊🤛🤜👏🙌👐🤲🤝🙏✍️💅🤳💪🦾🦿🦵🦶👂🦻👃🧠🫀🫁🦷🦴👀👁️👅👄👶🧒👦👧🧑👱👨🧔👩🧓👴👵🙍🙎🙅🙆💁🙋🧏🙇🤦🤷👮🕵️💂🥷👷🤴👸👳👲🧕🤵👰🤰🤱👼🎅🤶🦸🦹🧙🧚🧛🧜🧝🧞🧟💆💇🚶🧍🧎🏃💃🕺🕴️👯🧖🧗🤺🏇⛷️🏂🏌️🏄🚣🏊⛹️🏋️🚴🚵🤸🤼🤽🤾🤹🧘🛀🛌👭👫👬💏💑👪🗣️👤👥🫂👣"
+    "🐵🐒🦍🦧🐶🐕🦮🐕‍🦺🐩🐺🦊🦝🐱🐈🐈‍⬛🦁🐯🐅🐆🐴🐎🦄🦓🦌🦬🐮🐂🐃🐄🐷🐖🐗🐽🐏🐑🐐🐪🐫🦙🦒🐘🦣🦏🦛🐭🐁🐀🐹🐰🐇🐿️🦫🦔🦇🐻🐨🐼🦥🦦🦨🦘🦡🐾🦃🐔🐓🐣🐤🐥🐦🐧🕊️🦅🦆🦢🦉🦤🪶🦩🦚🦜🐸🐊🐢🦎🐍🐲🐉🦕🦖🐳🐋🐬🦭🐟🐠🐡🦈🐙🐚🐌🦋🐛🐜🐝🪲🐞🦗🪳🕷️🕸️🦂🦟🪰🪱🦠💐🌸💮🏵️🌹🥀🌺🌻🌼🌷🌱🪴🌲🌳🌴🌵🌾🌿☘️🍀🍁🍂🍃"
+    "🍇🍈🍉🍊🍋🍌🍍🥭🍎🍏🍐🍑🍒🍓🫐🥝🍅🫒🥥🥑🍆🥔🥕🌽🌶️🫑🥒🥬🥦🧄🧅🍄🥜🌰🍞🥐🥖🫓🥨🥯🥞🧇🧀🍖🍗🥩🥓🍔🍟🍕🌭🥪🌮🌯🫔🥙🧆🥚🍳🥘🍲🫕🥣🥗🍿🧈🧂🥫🍱🍘🍙🍚🍛🍜🍝🍠🍢🍣🍤🍥🥮🍡🥟🥠🥡🦀🦞🦐🦑🦪🍦🍧🍨🍩🍪🎂🍰🧁🥧🍫🍬🍭🍮🍯🍼🥛☕🫖🍵🍶🍾🍷🍸🍹🍺🍻🥂🥃🥤🧋🧃🧉🧊🥢🍽️🍴🥄🔪🏺"
+    "🌍🌎🌏🌐🗺️🧭🏔️⛰️🌋🗻🏕️🏖️🏜️🏝️🏞️🏟️🏛️🏗️🧱🪨🪵🛖🏘️🏚️🏠🏡🏢🏣🏤🏥🏦🏨🏩🏪🏫🏬🏭🏯🏰💒🗼🗽⛪🕌🛕🕍⛩️🕋⛲⛺🌁🌃🏙️🌄🌅🌆🌇🌉♨️🎠🎡🎢💈🎪🚂🚃🚄🚅🚆🚇🚈🚉🚊🚝🚞🚋🚌🚍🚎🚐🚑🚒🚓🚔🚕🚖🚗🚘🚙🛻🚚🚛🚜🏎️🏍️🛵🦽🦼🛺🚲🛴🛹🛼🚏🛣️🛤️🛢️⛽🚨🚥🚦🛑🚧⚓⛵🛶🚤🛳️⛴️🛥️🚢✈️🛩️🛫🛬🪂💺🚁🚟🚠🚡🛰️🚀🛸🛎️🧳⌛⏳⌚⏰⏱️⏲️🕰️🕛🕧🕐🕜🕑🕝🕒🕞🕓🕟🕔🕠🕕🕡🕖🕢🕗🕣🕘🕤🕙🕥🕚🕦🌑🌒🌓🌔🌕🌖🌗🌘🌙🌚🌛🌜🌡️☀️🌝🌞🪐⭐🌟🌠🌌☁️⛅⛈️🌤️🌥️🌦️🌧️🌨️🌩️🌪️🌫️🌬️🌀🌈🌂☂️☔⛱️⚡❄️☃️⛄☄️🔥💧🌊"
+    "🎃🎄🎆🎇🧨✨🎈🎉🎊🎋🎍🎎🎏🎐🎑🧧🎀🎁🎗️🎟️🎫🎖️🏆🏅🥇🥈🥉⚽⚾🥎🏀🏐🏈🏉🎾🥏🎳🏏🏑🏒🥍🏓🏸🥊🥋🥅⛳⛸️🎣🤿🎽🎿🛷🥌🎯🪀🪁🎱🔮🪄🧿🎮🕹️🎰🎲🧩🧸🪅🪆♠️♥️♦️♣️♟️🃏🀄🎴🎭🖼️🎨🧵🪡🧶🪢👓🕶️🥽🥼🦺👔👕👖🧣🧤🧥🧦👗👘🥻🩱🩲🩳👙👚👛👜👝🛍️🎒🩴👞👟🥾🥿👠👡🩰👢👑👒🎩🎓🧢🪖⛑️📿💄💍💎🔇🔈🔉🔊📢📣📯🔔🔕🎼🎵🎶🎙️🎚️🎛️🎤🎧📻🎷🪗🎸🎹🎺🎻🪕🥁🪘📱📲☎️📞📟📠🔋🔌💻🖥️🖨️⌨️🖱️🖲️💽💾💿📀🧮🎥🎞️📽️🎬📺📷📸📹📼🔍🔎🕯️💡🔦🏮🪔📔📕📖📗📘📙📚📓📒📃📜📄📰🗞️📑🔖🏷️💰🪙💴💵💶💷💸💳🧾💹✉️📧📨📩📤📥📦📫📪📬📭📮🗳️✏️✒️🖋️🖊️🖌️🖍️📝💼📁📂🗂️📅📆🗒️🗓️📇📈📉📊📋📌📍📎🖇️📏📐✂️🗃️🗄️🗑️🔒🔓🔏🔐🔑🗝️🔨🪓⛏️⚒️🛠️🗡️⚔️🔫🪃🏹🛡️🪚🔧🪛🔩⚙️🗜️⚖️🦯🔗⛓️🪝🧰🧲🪜⚗️🧪🧫🧬🔬🔭📡💉🩸💊🩹🩺🚪🛗🪞🪟🛏️🛋️🪑🚽🪠🚿🛁🪤🪒🧴🧷🧹🧺🧻🪣🧼🪥🧽🧯🛒🚬⚰️🪦⚱️🗿🪧"
 )
 
-EMOJI_GROUPS = {
-    "😂": ["😂", "🤣", "😆", "😹", "😄", "😁", "😅"],
-    "🤣": ["🤣", "😂", "😆", "😹", "😄", "😁", "😅"],
-    "😆": ["😆", "😂", "🤣", "😄", "😁", "😀", "😃"],
-    "😊": ["😊", "☺️", "🙂", "😄", "😁", "🥰", "🤗"],
-    "🥰": ["🥰", "😍", "😘", "💖", "💕", "💗", "💓"],
-    "😍": ["😍", "🥰", "🤩", "😘", "💖", "💕", "❤️"],
-    "😘": ["😘", "🥰", "😍", "😗", "😙", "💋", "💕"],
-    "😭": ["😭", "😢", "😥", "🥺", "😿", "💔", "😞"],
-    "😢": ["😢", "😭", "😥", "🥺", "😔", "😟", "💔"],
-    "🥺": ["🥺", "😢", "😭", "🥹", "😟", "😔", "💕"],
-    "😡": ["😡", "😠", "🤬", "💢", "😤", "👿", "🔥"],
-    "😠": ["😠", "😡", "🤬", "😤", "💢", "😒", "🙄"],
-    "😱": ["😱", "😨", "😰", "🤯", "😲", "😮", "😳"],
-    "😳": ["😳", "🤭", "🙈", "😮", "😲", "🥺", "😊"],
-    "🤔": ["🤔", "🧐", "🤨", "🙄", "😐", "💭", "❓"],
-    "😎": ["😎", "🤩", "🔥", "😏", "👌", "🤘", "✨"],
-    "🥳": ["🥳", "🎉", "🎊", "🎈", "🤩", "😄", "🥂"],
-    "😴": ["😴", "😪", "🥱", "💤", "😌", "🌙", "🛏️"],
-    "🤢": ["🤢", "🤮", "😵", "🥴", "🤒", "😷", "💀"],
-    "🤮": ["🤮", "🤢", "😵", "🥴", "🤒", "💀", "💩"],
-    "❤️": ["❤️", "💖", "💕", "💗", "💓", "💞", "🥰"],
-    "👍": ["👍", "👌", "👏", "🙌", "🤝", "💪", "🔥"],
-    "🔥": ["🔥", "💥", "✨", "⚡", "🤩", "😎", "💯"],
-}
+EMOJI_GROUPS = [
+    ["😂", "🤣", "😆", "😹", "😄", "😁", "😅"],
+    ["😊", "🙂", "☺️", "😇", "😌", "🥰", "🤗"],
+    ["😍", "🥰", "😘", "💖", "💕", "💘", "😻"],
+    ["😭", "😢", "🥺", "😥", "😿", "💔", "😞"],
+    ["😡", "😠", "🤬", "💢", "😤", "👿", "🔥"],
+    ["😱", "😨", "😰", "🙀", "😲", "😮", "🤯"],
+    ["🤢", "🤮", "🤧", "🤒", "🤕", "😵", "🥴"],
+    ["😎", "🤩", "🥳", "🤠", "😏", "🔥", "✨"],
+    ["😳", "🤭", "🙈", "🫣", "😓", "😅", "😬"],
+    ["🤔", "🧐", "🤨", "😐", "😑", "🙄", "😒"],
+    ["😴", "🥱", "😪", "💤", "🛌", "😌", "🌙"],
+    ["👍", "👏", "🙌", "🤝", "✌️", "👌", "💪"],
+]
 
-DEFAULT_FALLBACK_POOL = ["😊", "😄", "😁", "🙂", "✨", "👍", "💫"]
-
-def filter_safe_emojis(text: str) -> list[str]:
-    clean = text.replace("\ufe0f", "").replace("\u200d", "").replace("\u20e3", "")
+def pad_emojis(emojis: list[str], target_min: int = 5) -> list[str]:
+    clean = [e for e in emojis if e in SAFE_TELEGRAM_EMOJIS]
     seen = set()
     res = []
-    for ch in clean:
+    for e in clean:
+        if e not in seen:
+            seen.add(e)
+            res.append(e)
+    if not res:
+        res = ["😊"]
+        seen.add("😊")
+
+    if len(res) < target_min:
+        anchor = res[0]
+        matched_group = None
+        for grp in EMOJI_GROUPS:
+            if anchor in grp:
+                matched_group = grp
+                break
+        if matched_group:
+            for cand in matched_group:
+                if cand not in seen and cand in SAFE_TELEGRAM_EMOJIS:
+                    seen.add(cand)
+                    res.append(cand)
+                if len(res) >= target_min:
+                    break
+    return res[:8]
+
+def sanitize_emojis(raw_text: str) -> list[str]:
+    cleaned = raw_text.replace("\ufe0f", "").replace("\u200d", "").replace("\u20e3", "")
+    seen = set()
+    res = []
+    for ch in cleaned:
         if ch in SAFE_TELEGRAM_EMOJIS and ch not in seen:
             seen.add(ch)
             res.append(ch)
-    return res
+    return res[:8]
 
-def pad_emojis(emojis: list[str], fallback_base: str = "😊", target_min: int = 5) -> list[str]:
-    result = list(dict.fromkeys(emojis))
-    if not result:
-        base_clean = filter_safe_emojis(fallback_base)
-        result = base_clean if base_clean else ["😊"]
-
-    seed = result[0]
-    related = EMOJI_GROUPS.get(seed, [])
-    for candidate in related + DEFAULT_FALLBACK_POOL:
-        if len(result) >= target_min:
-            break
-        clean_cand = filter_safe_emojis(candidate)
-        for c in clean_cand:
-            if c not in result:
-                result.append(c)
-                if len(result) >= target_min:
-                    break
-    return result[:8]
-
-def sticker_to_jpeg(raw_bytes: bytes, is_animated: bool = False) -> bytes:
-    if is_animated:
-        try:
-            decompressed = gzip.decompress(raw_bytes).decode("utf-8", errors="ignore")
-            data = json.loads(decompressed)
-            title = data.get("nm", "")
-            layers = [l.get("nm", "") for l in data.get("layers", []) if isinstance(l, dict)]
-            hint = f"{title} {' '.join(layers[:6])}".strip()
-            img = Image.new("RGB", (256, 256), (255, 255, 255))
-            draw = ImageDraw.Draw(img)
-            draw.text((15, 90), f"TGS ANIMATION:\n{hint[:90] or 'animated sticker'}", fill=(0, 0, 0))
-            out = BytesIO()
-            img.save(out, format="JPEG", quality=85)
-            return out.getvalue()
-        except Exception:
-            pass
-
+def extract_tgs_hints(raw_bytes: bytes) -> str:
     try:
-        im = Image.open(BytesIO(raw_bytes))
-        n_frames = getattr(im, "n_frames", 1)
-        if n_frames > 1:
-            frames = []
-            indices = [0, n_frames // 2, n_frames - 1]
-            for idx in indices:
-                im.seek(idx)
-                f = im.convert("RGBA")
-                bg = Image.new("RGBA", f.size, (255, 255, 255, 255))
-                bg.paste(f, mask=f.split()[3])
-                frames.append(bg.convert("RGB").resize((128, 128), Image.Resampling.LANCZOS))
-            strip = Image.new("RGB", (128 * len(frames), 128), (255, 255, 255))
-            for i, f in enumerate(frames):
-                strip.paste(f, (i * 128, 0))
-            out = BytesIO()
-            strip.save(out, format="JPEG", quality=85)
-            return out.getvalue()
-        else:
-            f = im.convert("RGBA")
-            bg = Image.new("RGBA", f.size, (255, 255, 255, 255))
-            bg.paste(f, mask=f.split()[3])
-            out = BytesIO()
-            bg.convert("RGB").resize((160, 160), Image.Resampling.LANCZOS).save(out, format="JPEG", quality=85)
-            return out.getvalue()
+        decompressed = gzip.decompress(raw_bytes).decode("utf-8", errors="ignore")
+        data = json.loads(decompressed)
+        names = []
+        if isinstance(data, dict):
+            if data.get("nm"):
+                names.append(str(data["nm"]))
+            for layer in data.get("layers", []):
+                if isinstance(layer, dict) and layer.get("nm"):
+                    nm = str(layer["nm"])
+                    if not nm.lower().startswith(("layer", "shape", "group", "comp", "null")):
+                        names.append(nm)
+        return ", ".join(dict.fromkeys(names))[:120]
     except Exception:
-        img = Image.new("RGB", (160, 160), (255, 255, 255))
-        out = BytesIO()
-        img.save(out, format="JPEG", quality=80)
-        return out.getvalue()
+        return ""
 
-def build_grid_image(jpeg_list: list[bytes]) -> bytes:
-    cols = 4
-    rows = (len(jpeg_list) + cols - 1) // cols
-    cell_w, cell_h = 180, 195
-    canvas = Image.new("RGB", (cols * cell_w, rows * cell_h), (245, 245, 245))
-    draw = ImageDraw.Draw(canvas)
+def render_item_preview(raw_bytes: bytes, is_tgs: bool = False) -> Image.Image:
+    if is_tgs:
+        hints = extract_tgs_hints(raw_bytes)
+        canvas = Image.new("RGB", (180, 180), (245, 245, 245))
+        draw = ImageDraw.Draw(canvas)
+        label = hints if hints else "TGS ANIMATION"
+        draw.text((10, 75), label[:24], fill=(30, 30, 30))
+        return canvas
 
-    for idx, jb in enumerate(jpeg_list):
+    img = Image.open(BytesIO(raw_bytes))
+    n_frames = getattr(img, "n_frames", 1)
+    if n_frames > 1:
+        indices = [0, n_frames // 2, n_frames - 1]
+        strip = Image.new("RGB", (360, 120), (255, 255, 255))
+        for pos, frame_idx in enumerate(indices):
+            img.seek(frame_idx)
+            frame = img.convert("RGBA")
+            bg = Image.new("RGBA", frame.size, (255, 255, 255, 255))
+            comp = Image.alpha_composite(bg, frame).convert("RGB")
+            comp.thumbnail((116, 116))
+            strip.paste(comp, (pos * 120 + 2, 2))
+        return strip
+
+    img = img.convert("RGBA")
+    bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+    return Image.alpha_composite(bg, img).convert("RGB")
+
+def build_grid_image(previews: list[Image.Image], start_num: int) -> bytes:
+    cols = 2
+    rows = (len(previews) + cols - 1) // cols
+    cell_w, cell_h = 260, 175
+    grid = Image.new("RGB", (cols * cell_w, rows * cell_h), (255, 255, 255))
+    draw = ImageDraw.Draw(grid)
+    try:
+        font = ImageFont.load_default()
+    except Exception:
+        font = None
+
+    for idx, im in enumerate(previews):
         r = idx // cols
         c = idx % cols
         x0 = c * cell_w
         y0 = r * cell_h
-        draw.rectangle([x0 + 2, y0 + 2, x0 + cell_w - 3, y0 + cell_h - 3], outline=(180, 180, 180), width=1)
-        draw.text((x0 + 8, y0 + 5), f"#{idx + 1}", fill=(20, 20, 20))
-        try:
-            tile = Image.open(BytesIO(jb))
-            tile.thumbnail((cell_w - 16, cell_h - 32), Image.Resampling.LANCZOS)
-            px = x0 + (cell_w - tile.width) // 2
-            py = y0 + 24 + (cell_h - 30 - tile.height) // 2
-            canvas.paste(tile, (px, py))
-        except Exception:
-            pass
+        draw.rectangle([x0 + 2, y0 + 2, x0 + cell_w - 3, y0 + cell_h - 3], outline=(180, 180, 180), width=2)
+        im_copy = im.copy()
+        im_copy.thumbnail((cell_w - 20, cell_h - 36))
+        px = x0 + (cell_w - im_copy.width) // 2
+        py = y0 + 28 + (cell_h - 36 - im_copy.height) // 2
+        grid.paste(im_copy, (px, py))
+        draw.rectangle([x0 + 6, y0 + 5, x0 + 64, y0 + 24], fill=(20, 20, 20))
+        draw.text((x0 + 12, y0 + 8), f"ITEM {start_num + idx}", fill=(255, 255, 255), font=font)
 
     out = BytesIO()
-    canvas.save(out, format="JPEG", quality=88)
+    grid.save(out, format="JPEG", quality=90)
     return out.getvalue()
 
-async def analyze_batch_with_groq(session: ClientSession, jpeg_list: list[bytes], models: list[str]) -> dict[int, list[str]]:
-    if not API_KEY or not models:
-        return {}
+async def get_vision_models(session: ClientSession) -> list[str]:
+    preferred = [
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+        "llama-3.2-90b-vision-preview",
+        "llama-3.2-11b-vision-preview",
+    ]
+    try:
+        url = "https://api.groq.com/openai/v1/models"
+        headers = {"Authorization": f"Bearer {API_KEY}"}
+        async with session.get(url, headers=headers, timeout=15) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                available = [m["id"] for m in data.get("data", []) if "id" in m]
+                found = [m for m in preferred if m in available]
+                for m in available:
+                    if ("vision" in m or "llama-4" in m) and m not in found:
+                        found.append(m)
+                if found:
+                    return found
+    except Exception as e:
+        logging.warning(f"Failed to fetch models: {e}")
+    return preferred
 
-    grid_bytes = build_grid_image(jpeg_list)
+async def analyze_grid_batch(
+    session: ClientSession,
+    models: list[str],
+    previews: list[Image.Image],
+    start_num: int
+) -> tuple[dict[int, list[str]], str]:
+    grid_bytes = build_grid_image(previews, start_num)
     b64_img = base64.b64encode(grid_bytes).decode("utf-8")
-    count = len(jpeg_list)
-
-    prompt = (
-        f"This image shows a numbered grid of {count} stickers/emojis (#1 to #{count}). "
-        "Some cells show 3 sequential animation frames side-by-side. "
-        "For EACH numbered cell from 1 to " + str(count) + ", look closely at the facial expression, action, or object "
-        "and output a line in exact format:\n"
-        "1: 😀😁😂🤣😄\n"
-        "2: 😢😭😥🥺💔\n"
-        "Rules:\n"
-        "- Give 5 to 7 distinct standard Unicode emojis per item that match its specific emotion/meaning.\n"
-        "- No explanations, no thinking text, ONLY lines `number: emojis`."
-    )
-
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {API_KEY}",
         "Content-Type": "application/json"
     }
+    end_num = start_num + len(previews) - 1
+    prompt = (
+        f"This image shows a 2-column grid of {len(previews)} distinct stickers labeled ITEM {start_num} to ITEM {end_num}. "
+        f"Look carefully at EACH cell individually (face expression, tears, anger, hearts, sunglasses, vomiting, sleeping, gestures, etc.). "
+        f"Do NOT copy the same emojis across different emotions! "
+        f"Output strictly one line per item in exact format:\n"
+        f"ITEM {start_num}: <5 to 7 matching standard Unicode emojis>\n"
+        f"... up to ITEM {end_num}."
+    )
 
-    for model_name in models[:3]:
-        payload = {
-            "model": model_name,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}}
-                    ]
-                }
-            ],
-            "temperature": 0.4,
-            "max_tokens": 900
-        }
-
-        for attempt in range(3):
+    last_err = ""
+    for model_name in models:
+        for attempt in range(4):
+            payload = {
+                "model": model_name,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}}
+                        ]
+                    }
+                ],
+                "temperature": 0.4,
+                "max_tokens": 600
+            }
             try:
                 async with session.post(url, json=payload, headers=headers, timeout=45) as resp:
-                    if resp.status == 429:
-                        await asyncio.sleep(4 * (attempt + 1))
-                        continue
-                    if resp.status != 200:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        text = data["choices"][0]["message"]["content"]
+                        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+                        parsed = {}
+                        for line in text.splitlines():
+                            m = re.search(r"(?:ITEM\s*)?(\d+)\s*[:\-\)\.]\s*(.+)", line, re.IGNORECASE)
+                            if m:
+                                idx_val = int(m.group(1))
+                                ems = sanitize_emojis(m.group(2))
+                                if ems:
+                                    parsed[idx_val] = pad_emojis(ems, target_min=5)
+                        if len(parsed) >= max(1, len(previews) // 2):
+                            return parsed, ""
+                        last_err = f"{model_name}: неполный разбор ({len(parsed)}/{len(previews)})"
                         break
-                    data = await resp.json()
-                    raw_text = data["choices"][0]["message"]["content"]
-                    raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL)
-
-                    parsed = {}
-                    for line in raw_text.splitlines():
-                        m = re.match(r"^\s*#?(\d+)\s*[:\-\.\)]\s*(.+)$", line)
-                        if m:
-                            num = int(m.group(1))
-                            ems = filter_safe_emojis(m.group(2))
-                            if 1 <= num <= count and ems:
-                                parsed[num - 1] = ems
-                    if len(parsed) >= max(1, count // 3):
-                        return parsed
+                    elif resp.status == 429:
+                        wait_sec = 4 + attempt * 3
+                        await asyncio.sleep(wait_sec)
+                        last_err = f"{model_name} HTTP 429"
+                        continue
+                    else:
+                        err_body = await resp.text()
+                        last_err = f"{model_name} HTTP {resp.status}: {err_body[:100]}"
+                        break
             except Exception as e:
-                logging.warning(f"Groq batch error ({model_name}): {e}")
+                last_err = f"{model_name}: {e}"
                 await asyncio.sleep(2)
-
-    return {}
-
-async def get_vision_models(session: ClientSession) -> list[str]:
-    preferred = [
-        "meta-llama/llama-4-scout-17b-16e-instruct",
-        "llama-3.2-11b-vision-preview",
-        "llama-3.2-90b-vision-preview",
-    ]
-    if not API_KEY:
-        return preferred
-    try:
-        headers = {"Authorization": f"Bearer {API_KEY}"}
-        async with session.get("https://api.groq.com/openai/v1/models", headers=headers, timeout=15) as resp:
-            if resp.status == 200:
-                data = await resp.json()
-                available = [m["id"] for m in data.get("data", [])]
-                blocked_words = ("whisper", "guard", "orpheus", "muse", "tts", "prompt-guard")
-                filtered = [m for m in available if not any(b in m.lower() for b in blocked_words)]
-                ordered = [m for m in preferred if m in filtered]
-                others = [m for m in filtered if m not in ordered and ("vision" in m.lower() or "llama-4" in m.lower() or "qwen" in m.lower())]
-                return ordered + others if (ordered + others) else preferred
-    except Exception:
-        pass
-    return preferred
+    return {}, last_err
 
 def detect_format(sticker) -> str:
     if sticker.is_animated:
@@ -266,11 +268,15 @@ async def block_unauthorized(message: Message):
 async def cmd_start(message: Message):
     await message.answer(
         "Привет! Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).\n\n"
-        "Я проанализирую статику, видео и анимацию, подберу от 5 до 8 смайликов к каждому элементу и соберу чистый пак!"
+        "Я детально разберу каждый элемент и подберу от 5 до 8 индивидуальных смайликов по смыслу!"
     )
 
 @dp.message(F.text.contains("t.me/addemoji/") | F.text.contains("t.me/addstickers/"))
 async def clone_pack(message: Message):
+    if not API_KEY:
+        await message.reply("❌ Не задан GROQ_API_KEY в настройках Render.")
+        return
+
     match = re.search(r"t\.me/(?:addemoji|addstickers)/([a-zA-Z0-9_]+)", message.text)
     if not match:
         await message.reply("Не удалось распознать ссылку на набор.")
@@ -286,67 +292,61 @@ async def clone_pack(message: Message):
         return
 
     total = len(sticker_set.stickers)
-    await status_msg.edit_text(f"Загружаю {total} элементов (учитывая анимацию и видео)...")
+    await status_msg.edit_text(f"Загружаю {total} превью для детального анализа...")
 
-    jpeg_items = []
+    previews = []
     for item in sticker_set.stickers:
         file_io = BytesIO()
-        try:
-            target = item.thumbnail if (item.is_video and item.thumbnail) else item
-            await bot.download(target, destination=file_io)
-            jb = sticker_to_jpeg(
-                file_io.getvalue(),
-                is_animated=(item.is_animated and target == item)
-            )
-        except Exception:
-            if item.thumbnail:
-                file_io = BytesIO()
-                await bot.download(item.thumbnail, destination=file_io)
-                jb = sticker_to_jpeg(file_io.getvalue())
-            else:
-                jb = sticker_to_jpeg(b"")
-        jpeg_items.append(jb)
+        if item.thumbnail:
+            await bot.download(item.thumbnail, destination=file_io)
+            prev = render_item_preview(file_io.getvalue(), is_tgs=False)
+        else:
+            await bot.download(item, destination=file_io)
+            prev = render_item_preview(file_io.getvalue(), is_tgs=item.is_animated)
+        previews.append(prev)
 
-    await status_msg.edit_text(f"Анализирую картинки нейросетью ({total} шт.)...")
-
-    batch_size = 12
-    all_matched: list[list[str]] = [[] for _ in range(total)]
+    batch_size = 6
+    results_map: dict[int, list[str]] = {}
+    warn_err = ""
 
     async with ClientSession() as session:
         models = await get_vision_models(session)
-        for start in range(0, total, batch_size):
-            chunk = jpeg_items[start:start + batch_size]
-            batch_res = await analyze_batch_with_groq(session, chunk, models)
-            for local_i in range(len(chunk)):
-                global_i = start + local_i
-                base_em = sticker_set.stickers[global_i].emoji or "😊"
-                raw_ems = batch_res.get(local_i, [])
-                all_matched[global_i] = pad_emojis(raw_ems, fallback_base=base_em, target_min=5)
+        for start_idx in range(0, total, batch_size):
+            chunk = previews[start_idx:start_idx + batch_size]
+            parsed, err = await analyze_grid_batch(session, models, chunk, start_idx + 1)
+            results_map.update(parsed)
+            if err and not warn_err:
+                warn_err = err
 
-            done = min(start + batch_size, total)
-            if done < total:
-                try:
-                    await status_msg.edit_text(f"Обработано: {done} из {total}...")
-                except Exception:
-                    pass
-                await asyncio.sleep(1.5)
+            done_count = min(start_idx + batch_size, total)
+            try:
+                await status_msg.edit_text(f"Распознано нейросетью: {done_count} из {total}...")
+            except Exception:
+                pass
+            if done_count < total:
+                await asyncio.sleep(2.2)
 
     input_stickers = []
-    for idx, item in enumerate(sticker_set.stickers):
+    for idx, item in enumerate(sticker_set.stickers, 1):
+        ems = results_map.get(idx)
+        if not ems:
+            fallback_base = sanitize_emojis(item.emoji or "")
+            ems = pad_emojis(fallback_base if fallback_base else ["😊"], target_min=5)
         input_stickers.append(
             InputSticker(
                 sticker=item.file_id,
                 format=detect_format(item),
-                emoji_list=all_matched[idx]
+                emoji_list=ems
             )
         )
+
+    await status_msg.edit_text(f"Собираю готовый набор ({total} шт.) в Telegram...")
 
     bot_info = await bot.get_me()
     new_pack_name = f"pack_{int(time.time())}_by_{bot_info.username}"
     new_pack_title = sticker_set.title[:64]
 
     try:
-        await status_msg.edit_text("Собираю готовый пак в Telegram...")
         first_batch = input_stickers[:50]
         while True:
             try:
@@ -373,18 +373,12 @@ async def clone_pack(message: Message):
                     break
                 except TelegramRetryAfter as e:
                     await asyncio.sleep(e.retry_after + 1)
-
             await asyncio.sleep(1.2)
-            if extra_idx % 15 == 0 or extra_idx == total:
-                try:
-                    await status_msg.edit_text(f"Добавлено в пак: {extra_idx} из {total}...")
-                except Exception:
-                    pass
 
         prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
+        warn_str = f"\n⚠️ {warn_err[:120]}" if warn_err else ""
         await status_msg.edit_text(
-            f"✅ Готово! Набор собран ({total} шт., по 5–8 эмодзи на каждый):\n"
-            f"https://t.me/{prefix}/{new_pack_name}"
+            f"✅ Готово! Набор создан ({total} шт.):\nhttps://t.me/{prefix}/{new_pack_name}{warn_str}"
         )
 
     except Exception as e:
@@ -403,21 +397,20 @@ async def start_web_server():
     await site.start()
 
 async def self_ping_loop():
-    await asyncio.sleep(60)
-    async with ClientSession() as session:
-        while True:
-            try:
-                async with session.get("https://podbor4ik.onrender.com", timeout=15) as resp:
+    while True:
+        await asyncio.sleep(600)
+        try:
+            async with ClientSession() as session:
+                async with session.get(SELF_URL, timeout=15) as resp:
                     logging.info(f"Self-ping status: {resp.status}")
-            except Exception as e:
-                logging.warning(f"Self-ping error: {e}")
-            await asyncio.sleep(600)
+        except Exception as e:
+            logging.warning(f"Self-ping failed: {e}")
 
 async def main():
     await start_web_server()
     asyncio.create_task(self_ping_loop())
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("Podbor4ik started successfully!")
+    logging.info("Bot started successfully!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
