@@ -7,8 +7,8 @@ import os
 import re
 import time
 from io import BytesIO
-from PIL import Image
-from aiohttp import web, ClientSession
+from PIL import Image, ImageDraw
+from aiohttp import web, ClientSession, ClientTimeout
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import Message, InputSticker
@@ -16,15 +16,9 @@ from aiogram.types import Message, InputSticker
 logging.basicConfig(level=logging.INFO)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-GROQ_API_KEY = (
-    os.environ.get("GROQ_API_KEY", "").strip()
-    or os.environ.get("OPENROUTER_API_KEY", "").strip()
-)
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 ALLOWED_USER_ID = int(os.environ.get("ALLOWED_USER_ID", "473133388"))
-SERVICE_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://podbor4ik.onrender.com").strip()
-
-if not BOT_TOKEN:
-    raise RuntimeError("Не задана переменная BOT_TOKEN в настройках Render!")
+APP_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://podbor4ik.onrender.com").strip()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -40,423 +34,251 @@ DIGIT_KEYCAPS = {
     "7": "7\ufe0f\u20e3",
     "8": "8\ufe0f\u20e3",
     "9": "9\ufe0f\u20e3",
+    "10": "\U0001f51f",
 }
 
-ARROW_DIRS = {
-    "up": "⬆",
-    "down": "⬇",
-    "left": "⬅",
-    "right": "➡",
+ARROW_MAP = {
+    "up": "\u2b06\ufe0f",
+    "down": "\u2b07\ufe0f",
+    "left": "\u2b05\ufe0f",
+    "right": "\u27a1\ufe0f",
+    "up_right": "\u2197\ufe0f",
+    "down_right": "\u2198\ufe0f",
+    "down_left": "\u2199\ufe0f",
+    "up_left": "\u2196\ufe0f",
 }
 
-SAFE_BASE_EMOJIS = set(
-    "😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😙🥲😋😛😜🤪😝🤑🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬😮‍💨🤥😌😔😪🤤😴😷🤒🤕🤢🤮🤧🥵🥶🥴😵🤯🤠🥳🥸😎🤓🧐😕😟🙁😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤬😈👿💀☠💩🤡👹👺👻👽👾🤖"
-    "👋🤚🖐✋🖖👌🤌🤏✌🤞🤟🤘🤙👈👉👆🖕👇☝👍👎✊👊🤛🤜👏🙌👐🤲🤝🙏✍💅🤳💪🦾🦿🦵🦶👂🦻👃🧠🫀🫁🦷🦴👀👁👅👄"
-    "👶🧒🧑👱👨🧔👩🧓👴👵🙍🙎🙅🙆💁🙋🧏🙇🤦🤷👮🕵💂🥷👷🤴👸👳👲🧕🤵👰🤰🤱👼🎅🤶🦸🦹🧙🧚🧛🧜🧝🧞🧟💆💇🚶🧍🧎🏃💃🕺🕴👯🧖🧗🤺🏇⛷🏂🏌🏄🚣🏊⛹🏋🚴🚵🤸🤼🤽🤾🤹🧘🛀🛌"
-    "🐶🐱🐭🐹🐰🦊🐻🐼🐻‍❄🐨🐯🦁🐮🐷🐽🐸🐵🙈🙉🙊🐒🐔🐧🐦🐤🐣🐥🦆🦅🦉🦇🐺🐗🐴🦄🐝🪱🐛🦋🐌🐞🐜🪰🪲🪳🦟🦗🕷🕸🦂🐢🐍🦎🦖🦕🐙🦑🦐🦞🦀🐡🐠🐟🐬🐳🐋🦈🐊🐅🐆🦓🦍🦧🦣🐘🦛🦏🐪🐫🦒🦘🦬🐃🐂🐄🐎🐖🐏🐑🦙🐐🦌🐕🐩🦮🐕‍🦺🐈🐈‍⬛🪶🐓🦃🦤🦚🦜🦢🦩🕊🐇🦝🦨🦡🦫🦦🦥🐁🐀🐿🦔"
-    "💐🌸💮🏵🌹🥀🌺🌻🌼🌷🌱🪴🌲🌳🌴🌵🌾🌿☘🍀🍁🍂🍃🍇🍈🍉🍊🍋🍌🍍🥭🍎🍏🍐🍑🍒🍓🫐🥝🍅🫒🥥🥑🍆🥔🥕🌽🌶🫑🥒🥬🥦🧄🧅🍄🥜🫘🌰🍞🥐🥖🫓🥨🥯🥞🧇🧀🍖🍗🥩🥓🍔🍟🍕🌭🥪🌮🌯🫔🥙🧆🥚🍳🥘🍲🫕🥣🥗🍿🧈🧂🥫🍱🍘🍙🍚🍛🍜🍝🍠🍢🍣🍤🍥🥮🍡🥟🥠🥡🦀🦞🦐🦑🦪🍦🍧🍨🍩🍪🎂🍰🧁🥧🍫🍬🍭🍮🍯🍼🥛☕🫖🍵🍶🍾🍷🍸🍹🍺🍻🥂🥃🥤🧋🧃🧉🧊"
-    "🌍🌎🌏🌐🗺🧭🏔⛰🌋🗻🏕🏖🏜🏝🏞🏟🏛🏗🧱🪨🪵🛖🏘🏚🏠🏡🏢🏣🏤🏥🏦🏨🏩🏪🏫🏬🏭🏯🏰💒🗼🗽⛪🕌🛕🕍⛩🕋⛲⛺🌁🌃🏙🌄🌅🌆🌇🌉♨🎠🎡🎢💈🎪🚂🚃🚄🚅🚆🚇🚈🚉🚊🚝🚞🚋🚌🚍🚎🚐🚑🚒🚓🚔🚕🚖🚗🚘🚙🛻🚚🚛🚜🏎🏍🛵🦽🦼🛺🚲🛴🛹🛼🚏🛣🛤🛢⛽🚨🚥🚦🛑🚧⚓⛵🛶🚤🛳⛴🛥🚢✈🛩🛫🛬🪂💺🚁🚟🚠🚡🛰🚀🛸"
-    "⌚📱📲💻⌨🖥🖨🖱🖲🕹🗜💽💾💿📀📼📷📸📹🎥📽🎞📞☎📟📠📺📻🎙🎚🎛🧭⏱⏲⏰🕰⌛⏳📡🔋🔌💡🔦🕯🪔🧯🛢💸💵💴💶💷🪙💰💳💎⚖🧰🪜🔧🔨⚒🛠⛏🪚🔩⚙🗜🦯🔗⛓🪝🧲🪜⚗🧪🧫🧬🔬🔭📡💉🩸💊🩹🩺🚪🛗🪞🪟🛏🛋🪑🚽🪠🚿🛁🪤🪒🧴🧷🧹🧺🧻🪣🧼🪥🧽🧯🛒🚬⚰🪦⚱🗿🪧"
-    "❤🧡💛💚💙💜🤎🖤🤍💔❣💕💞💓💗💖💘💝💟☮✝☪🕉☸✡🔯🕎☯☦🛐⛎♈♉♊♋♌♍♎♏♐♑♒♓🆔⚛🉑☢☣📴📳🈶🈚🈸🈺🈷✴🆚💮🉐㊙㊗🈴🈵🈹🈲🅰🅱🆎🆑🅾🆘❌⭕🛑⛔📛🚫💯💢♨🚷🚯🚳🚱🔞📵🚭❗❕❓❔‼⁉🔅🔆〽⚠🚸🔱⚜🔰♻✅🈯💹❇✳❎🌐💠Ⓜ🌀💤🏧🚾♿🅿🈳🈂🛂🛃🛄🛅🚹🚺🚼🚻🚮🎦📶🈁🔣ℹ🔤🔡🔠🆖🆗🆙🆒🆕🆓🔢▶⏸⏯⏹⏺⏏🎦🔅🔆📶📳📴♾💱💲⚕♻⚜🔱📛🔰⭕✅☑✔✖❌❎➕➖➗➰➿〽✳✴❇‼⁉❓❔❕❗©®™🔟"
-    "🔴🟠🟡🟢🔵🟣⚫⚪🟤🔺🔻🔸🔹🔶🔷🔳🔲▪▫◾◽◼◻🟥🟧🟨🟩🟦🟪⬛⬜🟫🔈🔉🔊🔇📣📢🔔🔕🎼🎵🎶💹"
-)
-
-def sanitize_single_emoji(raw: str) -> str:
-    if not raw:
+def normalize_tg_emoji(ch: str) -> str:
+    if not ch:
         return ""
-    s = raw.strip()
-    if s in DIGIT_KEYCAPS.values() or s == "🔟":
-        return s
-    if s in ARROW_DIRS.values():
-        return s
-    s_clean = s.replace("\ufe0f", "").replace("\ufe0e", "").replace("\u20e3", "")
-    if s_clean in SAFE_BASE_EMOJIS:
-        return s_clean
-    for ch in s_clean:
-        if ch in SAFE_BASE_EMOJIS:
-            return ch
+    if ch in DIGIT_KEYCAPS.values() or ch in ARROW_MAP.values():
+        return ch
+    if len(ch) == 1 and ch in DIGIT_KEYCAPS:
+        return DIGIT_KEYCAPS[ch]
+    clean = ch.replace("\ufe0f", "").replace("\ufe0e", "").replace("\u20e3", "")
+    if not clean:
+        return ""
+    first = clean[0]
+    if first in DIGIT_KEYCAPS:
+        return DIGIT_KEYCAPS[first]
+    cp = ord(first)
+    if (
+        0x1F300 <= cp <= 0x1FAFF
+        or 0x2600 <= cp <= 0x27BF
+        or 0x2300 <= cp <= 0x23FF
+        or 0x2B00 <= cp <= 0x2BFF
+        or 0x2190 <= cp <= 0x21FF
+    ):
+        if first in ("\u2b06", "\u2b07", "\u2b05", "\u27a1", "\u2197", "\u2198", "\u2199", "\u2196", "\u2764", "\u2705", "\u2753", "\u2757", "\u2728", "\u2b50", "\u26a1", "\u2708"):
+            return first + "\ufe0f"
+        return first
     return ""
 
-def sanitize_emoji_list(candidates: list[str], fallback: str = "✨") -> list[str]:
-    result = []
-    seen = set()
-    for item in candidates:
-        clean = sanitize_single_emoji(item)
-        if clean and clean not in seen:
-            seen.add(clean)
-            result.append(clean)
-    if not result:
-        fb = sanitize_single_emoji(fallback) or "✨"
-        result.append(fb)
-    return result
+def extract_emoji_tokens(text: str) -> list[str]:
+    tokens = []
+    i = 0
+    while i < len(text):
+        if i + 2 < len(text) and text[i] in DIGIT_KEYCAPS and text[i+1:i+3] == "\ufe0f\u20e3":
+            tokens.append(text[i:i+3])
+            i += 3
+            continue
+        if i + 1 < len(text) and text[i] in DIGIT_KEYCAPS and text[i+1] == "\u20e3":
+            tokens.append(text[i] + "\ufe0f\u20e3")
+            i += 2
+            continue
+        norm = normalize_tg_emoji(text[i])
+        if norm and norm not in tokens:
+            tokens.append(norm)
+        i += 1
+    return tokens
 
-def extract_tgs_metadata(tgs_bytes: bytes) -> dict:
-    info = {
-        "texts": [],
-        "names": [],
-        "rotations": [],
-    }
+def analyze_tgs_metadata(tgs_bytes: bytes) -> dict:
+    info = {"texts": [], "names": [], "rotation": None}
     try:
-        raw_json = gzip.decompress(tgs_bytes).decode("utf-8", errors="ignore")
-        data = json.loads(raw_json)
+        raw = gzip.decompress(tgs_bytes)
+        data = json.loads(raw.decode("utf-8", errors="ignore"))
+        def walk(node):
+            if isinstance(node, dict):
+                if "t" in node and isinstance(node["t"], dict):
+                    d = node["t"].get("d", {})
+                    if isinstance(d, dict) and isinstance(d.get("k"), list):
+                        for kf in d["k"]:
+                            txt = kf.get("s", {}).get("t", "")
+                            if txt and txt.strip():
+                                info["texts"].append(txt.strip())
+                nm = node.get("nm")
+                if isinstance(nm, str) and nm.strip():
+                    low = nm.strip().lower()
+                    if not re.match(r"^(layer|shape|group|path|stroke|fill|transform|comp|pre-comp|null|solid|mask|trim|merge)\s*\d*$", low):
+                        info["names"].append(nm.strip())
+                ks = node.get("ks")
+                if isinstance(ks, dict) and "r" in ks:
+                    r_val = ks["r"]
+                    if isinstance(r_val, dict) and isinstance(r_val.get("k"), (int, float)):
+                        info["rotation"] = float(r_val["k"])
+                for v in node.values():
+                    walk(v)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item)
+        walk(data)
     except Exception:
-        return info
-
-    def walk(obj):
-        if isinstance(obj, dict):
-            if "t" in obj and isinstance(obj["t"], dict):
-                d = obj["t"].get("d", {})
-                if isinstance(d, dict) and isinstance(d.get("k"), list):
-                    for kf in d["k"]:
-                        if isinstance(kf, dict) and isinstance(kf.get("s"), dict):
-                            txt = str(kf["s"].get("t", "")).strip()
-                            if txt and txt not in info["texts"]:
-                                info["texts"].append(txt)
-            nm = obj.get("nm")
-            if isinstance(nm, str) and nm.strip():
-                clean_nm = nm.strip()
-                if len(clean_nm) <= 40 and clean_nm not in info["names"]:
-                    info["names"].append(clean_nm)
-            ks = obj.get("ks")
-            if isinstance(ks, dict) and isinstance(ks.get("r"), dict):
-                rk = ks["r"].get("k")
-                if isinstance(rk, (int, float)):
-                    info["rotations"].append(float(rk))
-                elif isinstance(rk, list) and rk and isinstance(rk[0], dict):
-                    sv = rk[0].get("s")
-                    if isinstance(sv, list) and sv and isinstance(sv[0], (int, float)):
-                        info["rotations"].append(float(sv[0]))
-            for v in obj.values():
-                walk(v)
-        elif isinstance(obj, list):
-            for item in obj:
-                walk(item)
-
-    walk(data)
+        pass
     return info
 
-def detect_arrow_direction_from_image(img: Image.Image) -> str:
-    rgba = img.convert("RGBA")
-    w, h = rgba.size
-    pixels = rgba.load()
-    xs, ys = [], []
-    for y in range(h):
-        for x in range(w):
-            if pixels[x, y][3] > 60:
-                xs.append(x)
-                ys.append(y)
-    if len(xs) < 10:
-        return ""
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
-    bw = max_x - min_x + 1
-    bh = max_y - min_y + 1
-    cx = sum(xs) / len(xs)
-    cy = sum(ys) / len(ys)
-    mid_x = (min_x + max_x) / 2.0
-    mid_y = (min_y + max_y) / 2.0
-    if bw >= bh * 1.15:
-        return "right" if cx > mid_x else "left"
-    if bh >= bw * 1.15:
-        return "down" if cy > mid_y else "up"
-    return ""
+def render_gray_card(img_bytes: bytes, idx: int) -> Image.Image:
+    card = Image.new("RGB", (180, 200), (160, 160, 160))
+    draw = ImageDraw.Draw(card)
+    draw.rectangle([0, 0, 179, 199], outline=(90, 90, 90), width=2)
+    draw.text((8, 4), f"#{idx}", fill=(20, 20, 20))
+    try:
+        im = Image.open(BytesIO(img_bytes)).convert("RGBA")
+        im.thumbnail((148, 148), Image.Resampling.LANCZOS)
+        x = (180 - im.width) // 2
+        y = 28 + (160 - im.height) // 2
+        card.paste(im, (x, y), im)
+    except Exception:
+        draw.text((40, 90), "NO_IMG", fill=(50, 50, 50))
+    return card
 
-def classify_deterministic(source_emojis: list[str], tgs_meta: dict, thumb_img: Image.Image | None) -> list[str] | None:
-    joined_src = "".join(source_emojis)
-    texts = [t.strip() for t in tgs_meta.get("texts", []) if t.strip()]
-    names_low = " ".join(tgs_meta.get("names", [])).lower()
+def build_grid_image(cards: list[Image.Image]) -> bytes:
+    cols = 4
+    rows = (len(cards) + cols - 1) // cols
+    grid = Image.new("RGB", (cols * 180, rows * 200), (140, 140, 140))
+    for i, c in enumerate(cards):
+        r = i // cols
+        col = i % cols
+        grid.paste(c, (col * 180, r * 200))
+    out = BytesIO()
+    grid.save(out, format="JPEG", quality=88)
+    return out.getvalue()
 
-    if len(texts) == 1:
-        t = texts[0]
-        if t == "10":
-            return ["🔟"]
+def classify_from_meta(meta: dict, base_emoji: str) -> list[str] | None:
+    texts = [t.strip() for t in meta.get("texts", []) if t.strip()]
+    names = " ".join(meta.get("names", [])).lower()
+    rot = meta.get("rotation")
+
+    for t in texts:
         if t in DIGIT_KEYCAPS:
             return [DIGIT_KEYCAPS[t]]
         if len(t) == 1 and t.isalpha():
-            return ["🔤"]
-        if t in ("?", "??"):
-            return ["❓"]
-        if t in ("!", "!!"):
-            return ["❗"]
+            return ["\U0001f524"]
+        if t == "?":
+            return ["\u2753"]
+        if t == "!":
+            return ["\u2757"]
 
-    for d, keycap in DIGIT_KEYCAPS.items():
-        if f"{d}\ufe0f\u20e3" in joined_src or f"{d}\u20e3" in joined_src:
-            return [keycap]
-    if "🔟" in joined_src:
-        return ["🔟"]
-
-    for k, v in [("0️⃣", "0"), ("1️⃣", "1"), ("2️⃣", "2"), ("3️⃣", "3"), ("4️⃣", "4"),
-                 ("5️⃣", "5"), ("6️⃣", "6"), ("7️⃣", "7"), ("8️⃣", "8"), ("9️⃣", "9")]:
-        if k in joined_src:
-            return [DIGIT_KEYCAPS[v]]
-
-    m_digit = re.search(r"(?:^|[^a-z0-9])(?:digit|num|number)[_\-\s]*([0-9])(?:[^0-9]|$)", names_low)
-    if m_digit:
-        return [DIGIT_KEYCAPS[m_digit.group(1)]]
-
-    if any(ch in joined_src for ch in ["🔤", "🔠", "🔡", "🅰", "🅱", "🆎", "🅾"]):
-        if not any(d in names_low for d in ["digit", "number", "arrow", "heart", "star"]):
-            return ["🔤"]
-
-    if "❓" in joined_src or "❔" in joined_src:
-        return ["❓"]
-    if "❗" in joined_src or "❕" in joined_src:
-        return ["❗"]
-
-    is_arrow = any(a in joined_src for a in ["⬆", "⬇", "⬅", "➡", "↗", "↘", "↙", "↖", "🔼", "🔽", "◀", "▶"]) or "arrow" in names_low
-    if is_arrow:
-        if "up" in names_low or "⬆" in joined_src or "🔼" in joined_src:
-            return ["⬆"]
-        if "down" in names_low or "⬇" in joined_src or "🔽" in joined_src:
-            return ["⬇"]
-        if "left" in names_low or "⬅" in joined_src or "◀" in joined_src:
-            return ["⬅"]
-        if "right" in names_low or "➡" in joined_src or "▶" in joined_src:
-            return ["➡"]
-        rots = tgs_meta.get("rotations", [])
-        if rots:
-            deg = int(round(rots[0])) % 360
+    if "arrow" in names or base_emoji in ("\u2b06\ufe0f", "\u2b07\ufe0f", "\u2b05\ufe0f", "\u27a1\ufe0f", "\u2b06", "\u2b07", "\u2b05", "\u27a1"):
+        if "left" in names:
+            return [ARROW_MAP["left"]]
+        if "right" in names:
+            return [ARROW_MAP["right"]]
+        if "up" in names:
+            return [ARROW_MAP["up"]]
+        if "down" in names:
+            return [ARROW_MAP["down"]]
+        if rot is not None:
+            deg = rot % 360
             if 45 <= deg < 135:
-                return ["⬇"]
+                return [ARROW_MAP["down"]]
             if 135 <= deg < 225:
-                return ["⬅"]
+                return [ARROW_MAP["left"]]
             if 225 <= deg < 315:
-                return ["⬆"]
-            return ["➡"]
-        if thumb_img is not None:
-            d = detect_arrow_direction_from_image(thumb_img)
-            if d in ARROW_DIRS:
-                return [ARROW_DIRS[d]]
-        return ["➡"]
+                return [ARROW_MAP["up"]]
+            return [ARROW_MAP["right"]]
 
     return None
 
-def build_gray_preview_bytes(raw_bytes: bytes) -> tuple[bytes | None, Image.Image | None]:
-    try:
-        im = Image.open(BytesIO(raw_bytes)).convert("RGBA")
-        bg = Image.new("RGBA", im.size, (160, 160, 160, 255))
-        merged = Image.alpha_composite(bg, im).convert("RGB")
-        merged.thumbnail((160, 160))
-        out = BytesIO()
-        merged.save(out, format="JPEG", quality=85)
-        return out.getvalue(), im
-    except Exception:
-        return None, None
+async def vision_batch_openrouter(session: ClientSession, grid_bytes: bytes, items_info: list[dict]) -> tuple[dict[int, list[str]], str]:
+    api_url = "https://" + "openrouter.ai" + "/api/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": APP_URL,
+        "X-Title": "Podbor4ikBot",
+    }
 
-def build_grid_jpeg(images_jpeg: list[bytes]) -> bytes:
-    cols = 3
-    rows = (len(images_jpeg) + cols - 1) // cols
-    cell_w, cell_h = 180, 180
-    canvas = Image.new("RGB", (cols * cell_w, rows * cell_h), (140, 140, 140))
-    for idx, jb in enumerate(images_jpeg):
-        tile = Image.open(BytesIO(jb)).convert("RGB")
-        tile.thumbnail((156, 156))
-        r = idx // cols
-        c = idx % cols
-        x = c * cell_w + (cell_w - tile.width) // 2
-        y = r * cell_h + (cell_h - tile.height) // 2
-        canvas.paste(tile, (x, y))
-    out = BytesIO()
-    canvas.save(out, format="JPEG", quality=88)
-    return out.getvalue()
-
-async def fetch_groq_models(session: ClientSession) -> list[str]:
-    if not GROQ_API_KEY:
-        return []
-    url = "https://api.groq.com/openai/v1/models"
-    headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
-    try:
-        async with session.get(url, headers=headers, timeout=15) as resp:
-            if resp.status != 200:
-                return []
-            data = await resp.json()
-            ids = [m["id"] for m in data.get("data", []) if "id" in m]
-            blocked = ("whisper", "guard", "safeguard", "orpheus", "tts", "embed")
-            return [m for m in ids if not any(b in m.lower() for b in blocked)]
-    except Exception:
-        return []
-
-def pick_best_models(available: list[str]) -> tuple[list[str], list[str]]:
-    vision_prefs = [
-        "meta-llama/llama-4-scout-17b-16e-instruct",
-        "meta-llama/llama-4-maverick-17b-128e-instruct",
-        "qwen/qwen3.8-27b",
-        "qwen/qwen2.5-vl-32b-instruct",
-    ]
-    text_prefs = [
-        "qwen/qwen3.8-27b",
-        "llama-3.3-70b-versatile",
-        "openai/gpt-oss-120b",
-        "llama-3.1-8b-instant",
-    ]
-    vision_models = [m for m in vision_prefs if m in available]
-    for m in available:
-        if any(k in m.lower() for k in ("vision", "vl", "scout", "maverick", "qwen3.8")) and m not in vision_models:
-            vision_models.append(m)
-    text_models = [m for m in text_prefs if m in available]
-    for m in available:
-        if m not in text_models:
-            text_models.append(m)
-    return vision_models, text_models
-
-def fallback_icon_emojis(hint: str, idx: int) -> list[str]:
-    h = hint.lower()
-    if any(k in h for k in ("heart", "love", "❤", "💖", "💕", "🤍", "🖤")):
-        return sanitize_emoji_list(["❤", "💖", "💕", "🤍"])
-    if any(k in h for k in ("dollar", "money", "sold", "wallet", "cash", "💲", "💰", "💵")):
-        return sanitize_emoji_list(["💰", "💵", "💸", "💳"])
-    if any(k in h for k in ("check", "ok", "yes", "done", "✅", "✔")):
-        return sanitize_emoji_list(["✅", "👍", "🆗", "🎯"])
-    if any(k in h for k in ("fire", "hot", "flame", "🔥")):
-        return sanitize_emoji_list(["🔥", "💥", "⚡", "✨"])
-    if any(k in h for k in ("rocket", "plane", "fly", "✈", "🚀")):
-        return sanitize_emoji_list(["🚀", "✈", "🛫", "💫"])
-    if any(k in h for k in ("star", "award", "medal", "pro", "⭐", "🌟", "🏆")):
-        return sanitize_emoji_list(["⭐", "🌟", "🏆", "✨"])
-    if any(k in h for k in ("home", "house", "🏠", "🏡")):
-        return sanitize_emoji_list(["🏠", "🏡", "🔑", "✨"])
-    if any(k in h for k in ("butterfly", "🦋")):
-        return sanitize_emoji_list(["🦋", "🌸", "✨", "🌿"])
-    if any(k in h for k in ("spider", "web", "🕷", "🕸")):
-        return sanitize_emoji_list(["🕷", "🕸", "🖤", "⚡"])
-    if any(k in h for k in ("camera", "photo", "📷", "📸")):
-        return sanitize_emoji_list(["📷", "📸", "🎞", "✨"])
-    if any(k in h for k in ("bell", "notif", "🔔")):
-        return sanitize_emoji_list(["🔔", "📢", "💬", "⚡"])
-    if any(k in h for k in ("lock", "vpn", "shield", "sec", "🔒", "🛡")):
-        return sanitize_emoji_list(["🛡", "🔒", "🔑", "🌐"])
-    if any(k in h for k in ("404", "error", "warn", "exit", "⚠", "🚫")):
-        return sanitize_emoji_list(["⚠", "🚫", "💥", "❗"])
-    if any(k in h for k in ("chat", "msg", "💬", "💭")):
-        return sanitize_emoji_list(["💬", "💭", "📢", "✨"])
-    if any(k in h for k in ("cat", "kitty", "🐱", "😺")):
-        return sanitize_emoji_list(["🐱", "😺", "🐾", "💖"])
-    if any(k in h for k in ("umbrella", "rain", "autumn", "☂", "☔")):
-        return sanitize_emoji_list(["☔", "🍁", "🍂", "🌧"])
-    if any(k in h for k in ("spiral", "cyclone", "🌀")):
-        return sanitize_emoji_list(["🌀", "💫", "🌊", "✨"])
-    pools = [
-        ["✨", "🌟", "💫", "🎯"],
-        ["🔥", "⚡", "💥", "🚀"],
-        ["💎", "🔮", "✨", "👑"],
-        ["🎨", "🎭", "🎪", "🎉"],
-        ["🌈", "🍀", "🌸", "🦋"],
-        ["💡", "🔑", "🧭", "📌"],
-    ]
-    return sanitize_emoji_list(pools[idx % len(pools)])
-
-async def analyze_batch_with_groq(
-    session: ClientSession,
-    batch_items: list[dict],
-    vision_models: list[str],
-    text_models: list[str],
-) -> dict[int, list[str]]:
-    results: dict[int, list[str]] = {}
-    if not batch_items:
-        return results
-
-    descriptions = []
-    valid_jpegs = []
-    for pos, item in enumerate(batch_items, 1):
-        meta_parts = []
-        if item["texts"]:
-            meta_parts.append(f"text={','.join(item['texts'][:3])}")
-        if item["names"]:
-            meta_parts.append(f"layers={','.join(item['names'][:4])}")
-        if item["source_emojis"]:
-            meta_parts.append(f"tag={''.join(item['source_emojis'][:2])}")
-        desc = "; ".join(meta_parts) if meta_parts else "icon"
-        descriptions.append(f"#{pos}: {desc}")
-        if item["jpeg"]:
-            valid_jpegs.append(item["jpeg"])
+    hints = []
+    for it in items_info:
+        h = f"#{it['num']}: base={it['base']}"
+        if it["texts"]:
+            h += f", text={','.join(it['texts'][:2])}"
+        if it["names"]:
+            h += f", layer={','.join(it['names'][:2])}"
+        hints.append(h)
 
     prompt = (
-        f"Analyze these {len(batch_items)} sticker/emoji icons (left-to-right, top-to-bottom in grid #1..#{len(batch_items)}).\n"
-        "Metadata hints:\n" + "\n".join(descriptions) + "\n\n"
-        "For EACH item #1..#" + str(len(batch_items)) + ", output 3 to 4 distinct, accurate standard Unicode emojis matching its visual meaning.\n"
-        "Rules:\n"
-        "- Format strictly one line per item: `1: 🔥⚡💥✨`\n"
-        "- NEVER use keycap digits (0-9) or letters for icons.\n"
-        "- Do NOT repeat the exact same emoji sequence on neighboring items.\n"
-        "- No explanations, no <think> tags, only numbered lines."
+        "You see a numbered grid of sticker/emoji icons (#1, #2, ...) on a gray background.\n"
+        "Look closely at EACH numbered icon visually and use hints if helpful:\n"
+        + "\n".join(hints) + "\n\n"
+        "Strict rules for each item:\n"
+        "1. If the icon is a single letter (A-Z, А-Я): output ONLY 🔤\n"
+        "2. If the icon is a digit 0-9: output ONLY its keycap digit (0️⃣, 1️⃣, 2️⃣, 3️⃣, 4️⃣, 5️⃣, 6️⃣, 7️⃣, 8️⃣, 9️⃣) or 🔟 for 10.\n"
+        "3. If the icon is an arrow: output ONLY 1 arrow pointing in the exact visual direction (⬆️, ⬇️, ⬅️, ➡️, ↗️, ↘️, ↙️, ↖️).\n"
+        "4. If the icon is ? or !: output ONLY ❓ or ❗.\n"
+        "5. For ANY other object, character, symbol, or emotion (house, butterfly, spider, camera, rocket, heart, VPN, PRO, 404, SOLD, face, animal, etc.): output 3 to 4 distinct relevant standard Unicode emojis that accurately match what is drawn.\n"
+        "Format strictly one line per item:\n"
+        "#1: emojis\n#2: emojis\nNo extra words or explanations."
     )
 
-    parsed_map: dict[int, list[str]] = {}
+    b64_img = base64.b64encode(grid_bytes).decode("utf-8")
+    models = [
+        "google/gemini-2.0-flash-lite-preview-02-05:free",
+        "google/gemini-2.0-flash-exp:free",
+        "qwen/qwen2.5-vl-72b-instruct:free",
+        "meta-llama/llama-3.2-11b-vision-instruct:free",
+        "openrouter/free",
+    ]
 
-    if valid_jpegs and len(valid_jpegs) == len(batch_items) and vision_models:
-        grid_bytes = build_grid_jpeg(valid_jpegs)
-        b64 = base64.b64encode(grid_bytes).decode("utf-8")
-        for model in vision_models[:2]:
-            payload = {
-                "model": model,
-                "temperature": 0.3,
-                "max_tokens": 500,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                        ],
-                    }
-                ],
-            }
-            parsed_map = await call_groq_chat(session, payload)
-            if len(parsed_map) >= max(1, len(batch_items) // 2):
-                break
+    last_err = ""
+    for model_name in models:
+        payload = {
+            "model": model_name,
+            "temperature": 0.2,
+            "max_tokens": 500,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}},
+                    ],
+                }
+            ],
+        }
+        for attempt in range(2):
+            try:
+                async with session.post(api_url, json=payload, headers=headers, timeout=ClientTimeout(total=35)) as resp:
+                    if resp.status == 429:
+                        last_err = f"{model_name}: HTTP 429"
+                        await asyncio.sleep(3)
+                        continue
+                    if resp.status != 200:
+                        txt = await resp.text()
+                        last_err = f"{model_name}: HTTP {resp.status} {txt[:80]}"
+                        break
+                    data = await resp.json()
+                    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                    if not content:
+                        last_err = f"{model_name}: empty response"
+                        break
+                    parsed = {}
+                    for line in content.splitlines():
+                        m = re.match(r"^\s*#?(\d+)\s*[:\-\)]\s*(.+)$", line.strip())
+                        if m:
+                            idx_num = int(m.group(1))
+                            ems = extract_emoji_tokens(m.group(2))
+                            if ems:
+                                parsed[idx_num] = ems[:4]
+                    if parsed:
+                        return parsed, ""
+                    last_err = f"{model_name}: unparsed output"
+                    break
+            except Exception as e:
+                last_err = f"{model_name}: {str(e)[:60]}"
+                await asyncio.sleep(1)
 
-    if len(parsed_map) < max(1, len(batch_items) // 2) and text_models:
-        for model in text_models[:2]:
-            payload = {
-                "model": model,
-                "temperature": 0.3,
-                "max_tokens": 500,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-            parsed_map = await call_groq_chat(session, payload)
-            if parsed_map:
-                break
-
-    for pos, item in enumerate(batch_items, 1):
-        raw_list = parsed_map.get(pos, [])
-        clean_list = sanitize_emoji_list(raw_list, fallback="")
-        clean_list = [e for e in clean_list if e not in DIGIT_KEYCAPS.values() and e != "🔟"]
-        if len(clean_list) >= 2:
-            results[item["index"]] = clean_list[:4]
-        else:
-            hint = " ".join(item["texts"] + item["names"] + item["source_emojis"])
-            results[item["index"]] = fallback_icon_emojis(hint, item["index"])
-
-    return results
-
-async def call_groq_chat(session: ClientSession, payload: dict) -> dict[int, list[str]]:
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    for attempt in range(3):
-        try:
-            async with session.post(url, json=payload, headers=headers, timeout=30) as resp:
-                if resp.status == 429:
-                    await asyncio.sleep(3 + attempt * 2)
-                    continue
-                if resp.status != 200:
-                    return {}
-                data = await resp.json()
-                text = data["choices"][0]["message"]["content"]
-                text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
-                out: dict[int, list[str]] = {}
-                for line in text.splitlines():
-                    m = re.match(r"^\s*#?(\d+)\s*[:\-\)\.]\s*(.+)$", line)
-                    if m:
-                        idx = int(m.group(1))
-                        emojis_raw = list(m.group(2).strip())
-                        out[idx] = emojis_raw
-                return out
-        except Exception:
-            await asyncio.sleep(1.5)
-    return {}
+    return {}, last_err
 
 def detect_format(sticker) -> str:
     if sticker.is_animated:
@@ -465,110 +287,130 @@ def detect_format(sticker) -> str:
         return "video"
     return "static"
 
-@dp.message(F.from_user.id != ALLOWED_USER_ID)
-async def block_unauthorized(message: Message):
-    await message.answer("⛔️ Доступ запрещён, это частный бот.")
+@dp.message()
+async def handle_all_messages(message: Message):
+    if not message.from_user or message.from_user.id != ALLOWED_USER_ID:
+        await message.answer("⛔️ Доступ запрещён, это частный бот.")
+        return
 
-@dp.message(F.text == "/start")
-async def cmd_start(message: Message):
-    await message.answer(
-        "Привет! Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).\n\n"
-        "Правила подбора:\n"
-        "• Цифры 0–9 → 0️⃣1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣\n"
-        "• Буквы → 🔤, стрелки → по направлению\n"
-        "• Остальные значки → 3–4 точных смайлика"
-    )
+    text = message.text or ""
+    if text.startswith("/start"):
+        await message.answer(
+            "Привет! Пришлите ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).\n\n"
+            "Я сделаю копию с чистым названием, рассмотрю каждый элемент через Vision AI и подберу точные смайлики!"
+        )
+        return
 
-@dp.message(F.text.contains("t.me/addemoji/") | F.text.contains("t.me/addstickers/"))
-async def clone_pack(message: Message):
-    match = re.search(r"t\.me/(?:addemoji|addstickers)/([a-zA-Z0-9_]+)", message.text)
+    match = re.search(r"t\.me/(?:addemoji|addstickers)/([a-zA-Z0-9_]+)", text)
     if not match:
-        await message.reply("Не удалось распознать ссылку на набор.")
+        await message.answer("Пришлите ссылку на набор эмодзи или стикеров.")
+        return
+
+    if not OPENROUTER_API_KEY:
+        await message.answer("❌ Не задан OPENROUTER_API_KEY в настройках Render.")
         return
 
     source_pack_name = match.group(1)
-    status_msg = await message.reply(f"Загружаю набор {source_pack_name}...")
+    status_msg = await message.reply(f"Читаю набор {source_pack_name}...")
 
     try:
         sticker_set = await bot.get_sticker_set(name=source_pack_name)
     except Exception as e:
-        await status_msg.edit_text(f"Не удалось загрузить пак. Ошибка: {e}")
+        await status_msg.edit_text(f"Не удалось загрузить набор: {e}")
         return
 
     total = len(sticker_set.stickers)
-    await status_msg.edit_text(f"Найдено элементов: {total}. Разбираю файлы и определяю категории...")
+    await status_msg.edit_text(f"Загружаю и подготавливаю элементы: 0 из {total}...")
 
-    final_emojis: dict[int, list[str]] = {}
-    ai_queue: list[dict] = []
-
-    for idx, item in enumerate(sticker_set.stickers):
-        src_emojis = [item.emoji] if item.emoji else []
-        tgs_meta = {"texts": [], "names": [], "rotations": []}
-        thumb_img = None
-        jpeg_bytes = None
-
+    items_data = []
+    for idx, item in enumerate(sticker_set.stickers, 1):
+        meta = {"texts": [], "names": [], "rotation": None}
         if item.is_animated:
             try:
                 tgs_io = BytesIO()
                 await bot.download(item, destination=tgs_io)
-                tgs_meta = extract_tgs_metadata(tgs_io.getvalue())
+                meta = analyze_tgs_metadata(tgs_io.getvalue())
             except Exception:
                 pass
 
-        thumb_obj = item.thumbnail if item.thumbnail else (item if not item.is_animated and not item.is_video else None)
-        if thumb_obj:
+        thumb = item.thumbnail if item.thumbnail else item
+        img_io = BytesIO()
+        try:
+            await bot.download(thumb, destination=img_io)
+            img_bytes = img_io.getvalue()
+        except Exception:
+            img_bytes = b""
+
+        base_em = normalize_tg_emoji(item.emoji or "😀") or "😀"
+        direct = classify_from_meta(meta, base_em)
+        items_data.append({
+            "idx": idx,
+            "item": item,
+            "base": base_em,
+            "meta": meta,
+            "img_bytes": img_bytes,
+            "emojis": direct,
+        })
+        if idx % 25 == 0 or idx == total:
             try:
-                th_io = BytesIO()
-                await bot.download(thumb_obj, destination=th_io)
-                jpeg_bytes, thumb_img = build_gray_preview_bytes(th_io.getvalue())
+                await status_msg.edit_text(f"Подготовлено элементов: {idx} из {total}...")
             except Exception:
                 pass
 
-        det = classify_deterministic(src_emojis, tgs_meta, thumb_img)
-        if det is not None:
-            final_emojis[idx] = det
-        else:
-            ai_queue.append({
-                "index": idx,
-                "source_emojis": src_emojis,
-                "texts": tgs_meta["texts"],
-                "names": tgs_meta["names"],
-                "jpeg": jpeg_bytes,
-            })
+    to_vision = [it for it in items_data if not it["emojis"]]
+    batch_size = 8
+    warn_err = ""
 
-    if ai_queue:
-        await status_msg.edit_text(
-            f"Цифры, буквы и стрелки определены ({total - len(ai_queue)} шт.). "
-            f"Анализирую значки ИИ ({len(ai_queue)} шт.)..."
-        )
-        async with ClientSession() as session:
-            avail = await fetch_groq_models(session)
-            v_models, t_models = pick_best_models(avail)
-            batch_size = 9
-            for b_start in range(0, len(ai_queue), batch_size):
-                batch = ai_queue[b_start : b_start + batch_size]
-                batch_res = await analyze_batch_with_groq(session, batch, v_models, t_models)
-                final_emojis.update(batch_res)
-                await asyncio.sleep(1.2)
+    async with ClientSession() as session:
+        for start in range(0, len(to_vision), batch_size):
+            chunk = to_vision[start:start + batch_size]
+            cards = []
+            batch_meta = []
+            for local_i, it in enumerate(chunk, 1):
+                cards.append(render_gray_card(it["img_bytes"], local_i))
+                batch_meta.append({
+                    "num": local_i,
+                    "base": it["base"],
+                    "texts": it["meta"]["texts"],
+                    "names": it["meta"]["names"],
+                })
+            grid_jpg = build_grid_image(cards)
+            res_map, err = await vision_batch_openrouter(session, grid_jpg, batch_meta)
+            if err and not warn_err:
+                warn_err = err
+
+            for local_i, it in enumerate(chunk, 1):
+                if local_i in res_map and res_map[local_i]:
+                    it["emojis"] = res_map[local_i]
+                else:
+                    it["emojis"] = [it["base"]]
+
+            done_cnt = min(start + batch_size, len(to_vision))
+            try:
+                await status_msg.edit_text(f"Vision AI анализирует картинки: {done_cnt} из {len(to_vision)}...")
+            except Exception:
+                pass
+            await asyncio.sleep(1.2)
 
     input_stickers = []
-    for idx, item in enumerate(sticker_set.stickers):
-        em_list = final_emojis.get(idx) or ["✨"]
+    for it in items_data:
+        final_ems = [e for e in (it["emojis"] or [it["base"]]) if e]
+        if not final_ems:
+            final_ems = ["😀"]
         input_stickers.append(
             InputSticker(
-                sticker=item.file_id,
-                format=detect_format(item),
-                emoji_list=em_list,
+                sticker=it["item"].file_id,
+                format=detect_format(it["item"]),
+                emoji_list=final_ems[:4],
             )
         )
 
-    await status_msg.edit_text(f"Собираю готовый набор ({total} шт.)...")
-
     bot_info = await bot.get_me()
     new_pack_name = f"pack_{int(time.time())}_by_{bot_info.username}"
-    new_pack_title = f"{sticker_set.title}"[:64]
+    new_pack_title = sticker_set.title[:64]
 
     try:
+        await status_msg.edit_text(f"Собираю готовый набор ({total} шт.)...")
         first_batch = input_stickers[:50]
         while True:
             try:
@@ -595,17 +437,17 @@ async def clone_pack(message: Message):
                     break
                 except TelegramRetryAfter as e:
                     await asyncio.sleep(e.retry_after + 1)
-
-            await asyncio.sleep(1.1)
+            await asyncio.sleep(0.35)
             if extra_idx % 25 == 0 or extra_idx == total:
                 try:
-                    await status_msg.edit_text(f"Добавлено в пак: {extra_idx} из {total}...")
+                    await status_msg.edit_text(f"Добавлено в набор: {extra_idx} из {total}...")
                 except Exception:
                     pass
 
         prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
+        warn_text = f"\n⚠️ Примечание Vision: {warn_err}" if warn_err else ""
         await status_msg.edit_text(
-            f"✅ Готово! Набор создан ({total} шт.):\nhttps://t.me/{prefix}/{new_pack_name}"
+            f"✅ Готово! Набор создан ({total} шт.):\nhttps://t.me/{prefix}/{new_pack_name}{warn_text}"
         )
     except Exception as e:
         await status_msg.edit_text(f"❌ Ошибка при сборке пака:\n{e}")
@@ -614,15 +456,15 @@ async def handle_ping(request):
     return web.Response(text="Podbor4ik is running!")
 
 async def self_ping_loop():
-    await asyncio.sleep(60)
-    while True:
-        try:
-            async with ClientSession() as session:
-                async with session.get(SERVICE_URL, timeout=15) as resp:
-                    await resp.text()
-        except Exception:
-            pass
-        await asyncio.sleep(600)
+    await asyncio.sleep(30)
+    async with ClientSession() as session:
+        while True:
+            try:
+                async with session.get(APP_URL, timeout=ClientTimeout(total=10)):
+                    pass
+            except Exception:
+                pass
+            await asyncio.sleep(600)
 
 async def start_web_server():
     app = web.Application()
