@@ -31,7 +31,6 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
 GROQ_BASE = "https://api.groq.com/openai/v1"
-OR_BASE = "https://openrouter.ai/api/v1"
 
 # Strict allowlist of single-codepoint Unicode emojis reliably accepted by Telegram InputSticker
 KEYCAP_DIGITS = {
@@ -305,7 +304,6 @@ def preclassify_item(orig_emoji: str, meta: dict, img: Image.Image | None) -> li
     return None
 
 async def discover_groq_models(session: aiohttp.ClientSession) -> tuple[list[str], list[str]]:
-    """Dynamically fetches available Groq models and splits them into Vision and Text lists."""
     vision_preferred = [
         "qwen/qwen3.8-27b",
         "meta-models/muse-spark-open",
@@ -395,10 +393,6 @@ async def call_groq_with_backoff(
     messages: list[dict],
     max_tokens: int = 900,
 ) -> tuple[str | None, bool]:
-    """
-    Calls Groq chat/completions with Retry-After / 429 exponential backoff.
-    Returns (content_text, is_vision_unsupported_error).
-    """
     headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "Content-Type": "application/json",
@@ -473,7 +467,6 @@ async def query_groq_batch(
         'Return ONLY valid JSON: {"1": {"what": "short visual description", "emojis": ["❤", "💖", "💕"]}, "2": {"what": "...", "emojis": [...]}}. No markdown, no extra text.'
     )
 
-    # 1. Groq Vision rotation (handles high volume across diverse packs)
     if GROQ_API_KEY and has_images and vision_models:
         messages = [
             {
@@ -498,7 +491,6 @@ async def query_groq_batch(
                     logger.info(f"Groq Vision ({v_model}) matched {len(parsed)}/{len(batch_items)}")
                     return parsed
 
-    # 2. Groq Text/Reasoning rotation (uses extracted TGS layer names, text, pack theme & original tags)
     if GROQ_API_KEY and text_models:
         text_prompt = (
             f"You are tagging Telegram stickers/emojis from pack '{pack_title}'.\n"
@@ -573,30 +565,44 @@ async def safe_edit_status(msg: types.Message, text: str):
     except Exception:
         pass
 
-async def tg_api_with_flood_guard(coro_factory, base_delay: float = 1.4):
-    """Executes a Telegram Bot API call with automatic FloodWait handling and polite pacing."""
-    for attempt in range(6):
+async def tg_api_with_flood_guard(
+    coro_factory,
+    status_msg: types.Message | None = None,
+    stage_label: str = "операция Telegram",
+    base_delay: float = 0.2,
+):
+    """Executes a Telegram Bot API call with visible FloodWait countdown in chat."""
+    for attempt in range(8):
         try:
             res = await coro_factory()
             if base_delay > 0:
                 await asyncio.sleep(base_delay)
             return res
         except TelegramRetryAfter as e:
-            wait_sec = float(e.retry_after) + 1.5
-            logger.warning(f"Telegram FloodWait: sleeping {wait_sec}s")
+            wait_sec = int(math.ceil(float(e.retry_after))) + 2
+            logger.warning(f"Telegram FloodWait ({stage_label}): sleeping {wait_sec}s")
+            if status_msg is not None:
+                await safe_edit_status(
+                    status_msg,
+                    f"⏳ Telegram попросил паузу {wait_sec} сек. ({stage_label}).\nЖду автоматически и продолжаю..."
+                )
             await asyncio.sleep(wait_sec)
         except Exception as e:
             err_str = str(e)
             m = re.search(r"Retry after (\d+)", err_str, re.I)
             if m or "Too Many Requests" in err_str or "429" in err_str:
-                wait_sec = float(m.group(1)) + 1.5 if m else 5.0 * (attempt + 1)
-                logger.warning(f"Telegram 429 detected: sleeping {wait_sec}s")
+                wait_sec = (int(m.group(1)) + 2) if m else (5 * (attempt + 1))
+                logger.warning(f"Telegram 429 ({stage_label}): sleeping {wait_sec}s")
+                if status_msg is not None:
+                    await safe_edit_status(
+                        status_msg,
+                        f"⏳ Telegram попросил паузу {wait_sec} сек. ({stage_label}).\nЖду автоматически и продолжаю..."
+                    )
                 await asyncio.sleep(wait_sec)
             else:
                 raise
     raise RuntimeError("Превышено число попыток из-за лимитов Telegram API.")
 
-# Queue lock so if multiple pack links are sent in a row, they are processed strictly sequentially without overlapping API floods
 PACK_PROCESSING_LOCK = asyncio.Lock()
 
 @dp.message(CommandStart())
@@ -606,7 +612,8 @@ async def cmd_start(message: types.Message):
         return
     await message.answer(
         "Привет! Пришли ссылку на набор эмодзи или стикеров (t.me/addemoji/... или t.me/addstickers/...).\n\n"
-        "Бот работает через Groq AI, поддерживает очередь из нескольких наборов подряд и соблюдает безопасные паузы для Telegram и Groq."
+        "• Если набор уже создан этим ботом (`_by_...`), я обновлю эмодзи прямо в нём за несколько секунд без лимитов.\n"
+        "• Если набор сторонний, я один раз перенесу его в бота пачкой и расставлю точные эмодзи через Groq AI."
     )
 
 @dp.message(F.text)
@@ -629,7 +636,7 @@ async def handle_pack(message: types.Message):
         await process_single_pack(message, status_msg, pack_name)
 
 async def process_single_pack(message: types.Message, status_msg: types.Message, pack_name: str):
-    await safe_edit_status(status_msg, f"⏳ Загружаю набор `{pack_name}` и анализирую элементы...")
+    await safe_edit_status(status_msg, f"⏳ Загружаю набор `{pack_name}` и проверяю права доступа...")
     try:
         sticker_set = await bot.get_sticker_set(pack_name)
     except Exception as e:
@@ -643,30 +650,19 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
         return
 
     me = await bot.get_me()
+    bot_suffix = f"_by_{me.username}".lower()
+    is_owned_by_bot = pack_name.lower().endswith(bot_suffix)
+
     clean_title = re.sub(r"\s*\(AI\)\s*", " ", sticker_set.title, flags=re.I).strip()
     if not clean_title:
         clean_title = sticker_set.title
-    new_short_name = f"pack_{int(time.time())}_by_{me.username}"
 
-    # Step 1: Download & inspect each sticker with polite pacing
+    # Step 1: Download previews/files for AI analysis
+    # If owned by this bot, we ONLY need thumbnails (or TGS if no thumbnail) to inspect visuals—no re-upload needed!
     items_data = []
     for i, st in enumerate(stickers):
         raw_bytes = b""
         thumb_bytes = b""
-        try:
-            buf = io.BytesIO()
-            await bot.download(st.file_id, destination=buf)
-            raw_bytes = buf.getvalue()
-        except TelegramRetryAfter as e:
-            await asyncio.sleep(e.retry_after + 1.0)
-            try:
-                buf = io.BytesIO()
-                await bot.download(st.file_id, destination=buf)
-                raw_bytes = buf.getvalue()
-            except Exception:
-                pass
-        except Exception:
-            pass
 
         if st.thumbnail:
             try:
@@ -676,10 +672,28 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
             except Exception:
                 pass
 
-        if (i + 1) % 15 == 0:
-            await asyncio.sleep(0.7)
+        # Download main sticker file if we need to copy the pack OR if thumbnail is missing / TGS metadata is helpful
+        need_full_file = (not is_owned_by_bot) or (thumb_bytes == b"") or st.is_animated
+        if need_full_file:
+            try:
+                buf = io.BytesIO()
+                await bot.download(st.file_id, destination=buf)
+                raw_bytes = buf.getvalue()
+            except TelegramRetryAfter as e:
+                await asyncio.sleep(e.retry_after + 1.0)
+                try:
+                    buf = io.BytesIO()
+                    await bot.download(st.file_id, destination=buf)
+                    raw_bytes = buf.getvalue()
+                except Exception:
+                    pass
+            except Exception:
+                pass
 
-        meta = extract_tgs_metadata(raw_bytes)
+        if (i + 1) % 20 == 0:
+            await asyncio.sleep(0.4)
+
+        meta = extract_tgs_metadata(raw_bytes) if raw_bytes else {"texts": [], "names": [], "rotation": None, "is_tgs": False}
         img = render_preview_on_gray(thumb_bytes) if thumb_bytes else None
         if img is None and not meta.get("is_tgs") and raw_bytes:
             img = render_preview_on_gray(raw_bytes)
@@ -706,18 +720,17 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
             "assigned": preset,
         })
 
-    # Step 2: Query Groq Vision / Text in batches of 6 with RPM/TPM pacing
+    # Step 2: Query Groq Vision / Text in batches of 6
     unresolved = [it for it in items_data if it["assigned"] is None]
     if unresolved:
         async with aiohttp.ClientSession() as session:
             vision_models, text_models = await discover_groq_models(session)
-            logger.info(f"Active Groq Vision models: {vision_models}, Text models: {text_models}")
             batch_size = 6
             last_status_ts = 0.0
             for start in range(0, len(unresolved), batch_size):
                 chunk = unresolved[start : start + batch_size]
                 now = time.monotonic()
-                if now - last_status_ts >= 4.5:
+                if now - last_status_ts >= 4.0:
                     last_status_ts = now
                     await safe_edit_status(
                         status_msg,
@@ -746,13 +759,55 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
                     else:
                         it["assigned"] = smart_semantic_backup(it["orig_emoji"], it["hint"], it["global_idx"])
 
-                # 2.2s pause between Groq batches keeps free-tier RPM (~30 RPM) safe across many packs
                 if start + batch_size < len(unresolved):
-                    await asyncio.sleep(2.2)
+                    await asyncio.sleep(1.8)
 
-    # Step 3: Build InputSticker list and create sticker set with anti-flood pauses
-    await safe_edit_status(status_msg, f"📦 Создаю набор «{clean_title}» ({total} шт.) с безопасными паузами...")
+    prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
 
+    # MODE A: Fast in-place update via setStickerEmojiList (no createNewStickerSet, virtually no flood limits!)
+    if is_owned_by_bot:
+        await safe_edit_status(status_msg, f"⚡ Обновляю эмодзи прямо в существующем наборе ({total} шт.)...")
+        updated_count = 0
+        last_progress_ts = time.monotonic()
+        try:
+            for idx, it in enumerate(items_data):
+                st = it["sticker"]
+                emojis = it["assigned"] or ["👍"]
+                await tg_api_with_flood_guard(
+                    lambda fid=st.file_id, em=emojis: bot.set_sticker_emoji_list(
+                        sticker=fid,
+                        emoji_list=em,
+                    ),
+                    status_msg=status_msg,
+                    stage_label="обновление эмодзи",
+                    base_delay=0.18,
+                )
+                updated_count += 1
+                now = time.monotonic()
+                if now - last_progress_ts >= 5.0:
+                    last_progress_ts = now
+                    await safe_edit_status(
+                        status_msg,
+                        f"⚡ Обновлено эмодзи: {updated_count} из {total}..."
+                    )
+
+            await safe_edit_status(
+                status_msg,
+                f"✅ Готово! Эмодзи обновлены прямо в наборе «{clean_title}» ({updated_count} шт.):\n"
+                f"https://t.me/{prefix}/{pack_name}"
+            )
+            return
+        except TelegramBadRequest as e:
+            # If Telegram says STICKERSET_NOT_MODIFIED or ownership mismatch, fall back to copying
+            logger.warning(f"In-place update failed ({e.message}), falling back to creating a managed copy...")
+
+    # MODE B: Pack belongs to @Stickers or another bot -> create a managed copy once (batch up to 50 in 1 call!)
+    await safe_edit_status(
+        status_msg,
+        f"📦 Набор создан не этим ботом ({pack_name}). Создаю управляемую копию ({total} шт.)..."
+    )
+
+    new_short_name = f"pack_{int(time.time())}_by_{me.username}"
     input_stickers = []
     for it in items_data:
         st = it["sticker"]
@@ -777,8 +832,8 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
         )
 
     try:
-        initial_chunk_size = 15
-        first_batch = input_stickers[:initial_chunk_size]
+        # Send up to 50 stickers in a SINGLE createNewStickerSet request (1 API call instead of 50!)
+        first_batch = input_stickers[:50]
         await tg_api_with_flood_guard(
             lambda: bot.create_new_sticker_set(
                 user_id=message.from_user.id,
@@ -787,11 +842,13 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
                 stickers=first_batch,
                 sticker_type=sticker_set.sticker_type,
             ),
-            base_delay=2.2,
+            status_msg=status_msg,
+            stage_label="создание основы набора",
+            base_delay=1.5,
         )
 
         last_progress_ts = time.monotonic()
-        for idx in range(initial_chunk_size, len(input_stickers)):
+        for idx in range(50, len(input_stickers)):
             sticker_item = input_stickers[idx]
             await tg_api_with_flood_guard(
                 lambda s=sticker_item: bot.add_sticker_to_set(
@@ -799,28 +856,27 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
                     name=new_short_name,
                     sticker=s,
                 ),
-                base_delay=1.4,
+                status_msg=status_msg,
+                stage_label=f"добавление {idx + 1}/{total}",
+                base_delay=1.1,
             )
-            if (idx + 1) % 20 == 0:
-                await asyncio.sleep(3.0)
             now = time.monotonic()
-            if now - last_progress_ts >= 6.5:
+            if now - last_progress_ts >= 5.5:
                 last_progress_ts = now
                 await safe_edit_status(
                     status_msg,
-                    f"📤 Загружаю в Telegram: {idx + 1} из {total}..."
+                    f"📤 Добавляю остаток стикеров: {idx + 1} из {total}..."
                 )
 
-        prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
         await safe_edit_status(
             status_msg,
-            f"✅ Готово! Набор «{clean_title}» ({total} шт.) создан:\n"
-            f"https://t.me/{prefix}/{new_short_name}"
+            f"✅ Готово! Создана копия «{clean_title}» ({total} шт.):\n"
+            f"https://t.me/{prefix}/{new_short_name}\n\n"
+            f"💡 В дальнейшем при отправке ссылки на этот набор бот будет обновлять в нём эмодзи мгновенно без создания дубликатов."
         )
-        # Cooldown pause between packs when processing a queue
-        await asyncio.sleep(3.0)
+        await asyncio.sleep(2.0)
     except TelegramBadRequest as e:
-        await safe_edit_status(status_msg, f"❌ Ошибка Telegram при создании набора: {e.message}")
+        await safe_edit_status(status_msg, f"❌ Ошибка Telegram: {e.message}")
     except Exception as e:
         await safe_edit_status(status_msg, f"❌ Не удалось создать набор в Telegram: {e}")
 
