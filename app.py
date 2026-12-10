@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
 from aiogram.types import BufferedInputFile, InputSticker
-from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
+from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramConflictError
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -22,7 +22,11 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 ALLOWED_USER_ID = int(os.environ.get("ALLOWED_USER_ID", "473133388").strip() or "473133388")
-SELF_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://podbor4ik.onrender.com").strip()
+SELF_URL = (
+    os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+    or os.environ.get("SELF_URL", "").strip()
+    or "https://podbor4ik.onrender.com"
+)
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN environment variable is missing")
@@ -657,8 +661,6 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
     if not clean_title:
         clean_title = sticker_set.title
 
-    # Step 1: Download previews/files for AI analysis
-    # If owned by this bot, we ONLY need thumbnails (or TGS if no thumbnail) to inspect visuals—no re-upload needed!
     items_data = []
     for i, st in enumerate(stickers):
         raw_bytes = b""
@@ -672,7 +674,6 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
             except Exception:
                 pass
 
-        # Download main sticker file if we need to copy the pack OR if thumbnail is missing / TGS metadata is helpful
         need_full_file = (not is_owned_by_bot) or (thumb_bytes == b"") or st.is_animated
         if need_full_file:
             try:
@@ -720,7 +721,6 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
             "assigned": preset,
         })
 
-    # Step 2: Query Groq Vision / Text in batches of 6
     unresolved = [it for it in items_data if it["assigned"] is None]
     if unresolved:
         async with aiohttp.ClientSession() as session:
@@ -764,7 +764,7 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
 
     prefix = "addemoji" if sticker_set.sticker_type == "custom_emoji" else "addstickers"
 
-    # MODE A: Fast in-place update via setStickerEmojiList (no createNewStickerSet, virtually no flood limits!)
+    # MODE A: Fast in-place update via setStickerEmojiList
     if is_owned_by_bot:
         await safe_edit_status(status_msg, f"⚡ Обновляю эмодзи прямо в существующем наборе ({total} шт.)...")
         updated_count = 0
@@ -798,10 +798,9 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
             )
             return
         except TelegramBadRequest as e:
-            # If Telegram says STICKERSET_NOT_MODIFIED or ownership mismatch, fall back to copying
             logger.warning(f"In-place update failed ({e.message}), falling back to creating a managed copy...")
 
-    # MODE B: Pack belongs to @Stickers or another bot -> create a managed copy once (batch up to 50 in 1 call!)
+    # MODE B: Pack belongs to @Stickers or another bot -> create a managed copy once
     await safe_edit_status(
         status_msg,
         f"📦 Набор создан не этим ботом ({pack_name}). Создаю управляемую копию ({total} шт.)..."
@@ -832,7 +831,6 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
         )
 
     try:
-        # Send up to 50 stickers in a SINGLE createNewStickerSet request (1 API call instead of 50!)
         first_batch = input_stickers[:50]
         await tg_api_with_flood_guard(
             lambda: bot.create_new_sticker_set(
@@ -881,15 +879,25 @@ async def process_single_pack(message: types.Message, status_msg: types.Message,
         await safe_edit_status(status_msg, f"❌ Не удалось создать набор в Telegram: {e}")
 
 async def self_ping_loop():
-    await asyncio.sleep(30)
+    """Фоновое пробуждение: пингует внешний URL Render каждые 7 минут, чтобы контейнер не уходил в сон."""
+    await asyncio.sleep(20)
+    timeout = aiohttp.ClientTimeout(total=15)
+    headers = {"User-Agent": "RenderKeepAlive/1.0"}
     while True:
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(SELF_URL, timeout=10):
-                    pass
-        except Exception:
-            pass
-        await asyncio.sleep(600)
+        target_url = (
+            os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+            or os.environ.get("SELF_URL", "").strip()
+            or SELF_URL
+        )
+        if target_url:
+            try:
+                async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+                    async with session.get(target_url) as resp:
+                        await resp.read()
+                        logger.info(f"[KeepAlive] Ping {target_url} -> {resp.status}")
+            except Exception as e:
+                logger.warning(f"[KeepAlive] Ping error ({target_url}): {e}")
+        await asyncio.sleep(420)  # 7 минут (меньше 15-минутного таймера сна Render)
 
 async def start_web_server():
     from aiohttp import web
@@ -907,7 +915,18 @@ async def main():
     await start_web_server()
     asyncio.create_task(self_ping_loop())
     await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
+
+    # Устойчивый цикл поллинга с паузой при конфликте контейнеров HTTP 409 при деплое на Render
+    while True:
+        try:
+            await dp.start_polling(bot, handle_signals=False)
+            break
+        except TelegramConflictError:
+            logger.warning("[Polling] Обнаружен второй экземпляр бота (HTTP 409). Жду 10 сек...")
+            await asyncio.sleep(10)
+        except Exception as e:
+            logger.error(f"[Polling] Ошибка поллинга: {e}. Перезапуск через 5 сек...")
+            await asyncio.sleep(5)
 
 if __name__ == "__main__":
     asyncio.run(main())
