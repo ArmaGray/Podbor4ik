@@ -50,7 +50,7 @@ if extra_ids:
             ALLOWED_USER_IDS.add(int(part))
 
 RENDER_SEM = asyncio.Semaphore(3)
-ACTIVE_USERS: set[int] = set()
+ACTIVE_USERS: Dict[int, float] = {}
 
 DIGIT_KEYCAPS = {
     "0": "0\ufe0f\u20e3",
@@ -413,8 +413,6 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
                 json=payload,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
-                if resp.status == 429:
-                    continue
                 if resp.status != 200:
                     continue
                 data = await resp.json()
@@ -449,8 +447,6 @@ async def query_groq(session: aiohttp.ClientSession, prompt: str) -> Dict[int, L
                 json=payload,
                 timeout=aiohttp.ClientTimeout(total=12),
             ) as resp:
-                if resp.status == 429:
-                    continue
                 if resp.status != 200:
                     continue
                 data = await resp.json()
@@ -599,7 +595,7 @@ async def download_file_safe(bot: Bot, file_id: str, sem: asyncio.Semaphore) -> 
                 await asyncio.wait_for(bot.download_file(f_info.file_path, buf), timeout=15.0)
                 return buf.getvalue()
             except TelegramRetryAfter as e:
-                await asyncio.sleep(e.retry_after + 0.5)
+                await asyncio.sleep(min(e.retry_after + 0.5, 15.0))
             except Exception:
                 await asyncio.sleep(0.3 * (attempt + 1))
         return b""
@@ -662,15 +658,22 @@ async def handle_link(message: Message, bot: Bot):
         )
         return
 
-    if user_id in ACTIVE_USERS:
+    now = time.monotonic()
+    started_at = ACTIVE_USERS.get(user_id)
+    if started_at is not None and (now - started_at) < 180.0:
         await message.answer("⏳ Предыдущий набор ещё собирается. Дождись завершения.")
         return
 
-    ACTIVE_USERS.add(user_id)
+    ACTIVE_USERS[user_id] = now
     try:
-        await process_sticker_pack(message, bot, m.group(1), m.group(2))
+        await asyncio.wait_for(
+            process_sticker_pack(message, bot, m.group(1), m.group(2)),
+            timeout=170.0,
+        )
+    except asyncio.TimeoutError:
+        await message.answer("⚠️ Превышено время ожидания сборки (3 мин). Попробуй ещё раз.")
     finally:
-        ACTIVE_USERS.discard(user_id)
+        ACTIVE_USERS.pop(user_id, None)
         gc.collect()
 
 
@@ -827,8 +830,12 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             )
             break
         except TelegramRetryAfter as e:
-            await status.update(f"⏳ Лимит Telegram ({e.retry_after} сек.), продолжаю...", force=True)
-            await asyncio.sleep(e.retry_after + 0.5)
+            wait_sec = e.retry_after + 0.5
+            if wait_sec > 30:
+                await status.update(f"⛔️ Telegram заблокировал создание наборов на {int(wait_sec)} сек. Попробуй позже.", force=True)
+                return
+            await status.update(f"⏳ Лимит Telegram ({int(wait_sec)} сек.), продолжаю...", force=True)
+            await asyncio.sleep(wait_sec)
         except Exception as e:
             if attempt == 3:
                 await status.update(f"❌ Не удалось создать набор: `{e}`", force=True)
@@ -842,7 +849,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
         for idx in range(50, total):
             inp = make_input_sticker(items_data[idx])
             added = False
-            for attempt in range(5):
+            for attempt in range(3):
                 try:
                     await asyncio.wait_for(
                         bot.add_sticker_to_set(
@@ -850,12 +857,21 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
                             name=new_short_name,
                             sticker=inp,
                         ),
-                        timeout=25.0,
+                        timeout=20.0,
                     )
                     added = True
                     break
                 except TelegramRetryAfter as e:
                     wait_sec = e.retry_after + 0.5
+                    if wait_sec > 25:
+                        link_prefix = "addemoji" if sticker_type == "custom_emoji" else "addstickers"
+                        partial_url = f"https://t.me/{link_prefix}/{new_short_name}"
+                        await status.update(
+                            f"⚠️ Telegram ограничил добавление (пауза {int(wait_sec)} сек.).\n"
+                            f"Собрано **{idx} из {total}** шт.:\n{partial_url}",
+                            force=True,
+                        )
+                        return
                     await status.update(
                         f"📦 Добавлено {idx}/{total}. Лимит Telegram: {int(wait_sec)} сек...",
                         force=True,
