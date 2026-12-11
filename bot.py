@@ -1,11 +1,13 @@
 import os
 import re
 import io
+import gc
 import json
 import gzip
 import time
 import math
 import base64
+import random
 import asyncio
 import logging
 from typing import List, Dict, Tuple, Optional
@@ -47,6 +49,9 @@ if extra_ids:
         if part.isdigit():
             ALLOWED_USER_IDS.add(int(part))
 
+RENDER_SEM = asyncio.Semaphore(2)
+ACTIVE_USERS: set[int] = set()
+
 DIGIT_KEYCAPS = {
     "0": "0\ufe0f\u20e3",
     "1": "1\ufe0f\u20e3",
@@ -79,6 +84,19 @@ SAFE_BASE_EMOJIS = set(
     "🏧🚮🚰♿🚹🚺🚻🚼🚾🛂🛃🛄🛅⚠🚸⛔🚫🚳🚭🚯🚱🚷📵🔞☢☣⬆↗➡↘⬇↙⬅↖↕↔↩↪⤴⤵🔃🔄🔙🔚🔛🔜🔝🛐⚛🕉✡☸☯✝☦☪☮🕎🔯♈♉♊♋♌♍♎♏♐♑♒♓⛎🔀🔁🔂▶⏩⏭⏯◀⏪⏮🔼⏫🔽⏬⏸⏹⏺⏏🎦🔅🔆📶📳📴♀♂⚧✖➕➖➗♾‼⁉❓❔❕❗〰💱💲⚕♻⚜🔱📛🔰⭕✅☑✔❌❎➰➿〽✳✴❇©®™"
     "🔟🔠🔡🔢🔣🔤🅰🆎🅱🆑🆒🆓ℹ🆔Ⓜ🆕🆖🅾🆗🅿🆘🆙🆚🈁🈂🈷🈶🈯🉐🈹🈚🈲🉑🈸🈴🈳㊗㊙🈺🈵🔴🟠🟡🟢🔵🟣🟤⚫⚪🟥🟧🟨🟩🟦🟪🟫⬛⬜◼◻◾◽▪▫🔶🔷🔸🔹🔺🔻💠🔘🔳🔲🏁🚩🎌🏴🏳"
 )
+
+DIVERSE_FALLBACK_POOLS = [
+    ["🎨", "🖌", "✨"],
+    ["🔮", "💫", "🌟"],
+    ["🧩", "🎯", "🎲"],
+    ["💠", "🔷", "🔹"],
+    ["⚡", "🔥", "💥"],
+    ["🌈", "☀", "🌤"],
+    ["🎭", "🎪", "🎉"],
+    ["🧭", "🗺", "🌐"],
+    ["💎", "👑", "🏆"],
+    ["🪐", "🚀", "🌌"],
+]
 
 
 def normalize_telegram_emoji(ch: str) -> Optional[str]:
@@ -142,10 +160,11 @@ def parse_tgs_metadata(raw_bytes: bytes) -> Dict:
         "texts": [],
         "fonts": [],
         "names": [],
-        "rotations": [],
         "is_icon_font": False,
         "is_tgs": False,
     }
+    if not raw_bytes:
+        return info
     try:
         data = gzip.decompress(raw_bytes)
         obj = json.loads(data.decode("utf-8", errors="ignore"))
@@ -163,7 +182,7 @@ def parse_tgs_metadata(raw_bytes: bytes) -> Dict:
                     clean_nm,
                     re.I,
                 ):
-                    if clean_nm not in info["names"]:
+                    if clean_nm not in info["names"] and len(info["names"]) < 10:
                         info["names"].append(clean_nm)
 
             f_name = node.get("fName") or node.get("fFamily")
@@ -186,16 +205,6 @@ def parse_tgs_metadata(raw_bytes: bytes) -> Dict:
                             if s_val.strip() not in info["texts"]:
                                 info["texts"].append(s_val.strip())
 
-            ks = node.get("ks")
-            if isinstance(ks, dict) and "r" in ks:
-                r_val = ks["r"]
-                if isinstance(r_val, dict):
-                    k = r_val.get("k")
-                    if isinstance(k, (int, float)):
-                        info["rotations"].append(float(k))
-                    elif isinstance(k, list) and k and isinstance(k[0], dict) and isinstance(k[0].get("s"), list):
-                        info["rotations"].append(float(k[0]["s"][0]))
-
             for v in node.values():
                 walk(v)
         elif isinstance(node, list):
@@ -216,19 +225,19 @@ def parse_tgs_metadata(raw_bytes: bytes) -> Dict:
     return info
 
 
-def render_image_on_contrast_bg(img_bytes: bytes) -> Optional[Image.Image]:
+def _sync_render_image_on_contrast_bg(img_bytes: bytes) -> Optional[Image.Image]:
     try:
-        im = Image.open(io.BytesIO(img_bytes))
-        im.seek(0)
-        im = im.convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
-        bg = Image.new("RGBA", (128, 128), (145, 145, 145, 255))
-        bg.alpha_composite(im)
-        return bg.convert("RGB")
+        with Image.open(io.BytesIO(img_bytes)) as im:
+            im.seek(0)
+            rgba = im.convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
+            bg = Image.new("RGBA", (128, 128), (145, 145, 145, 255))
+            bg.alpha_composite(rgba)
+            return bg.convert("RGB")
     except Exception:
         return None
 
 
-def render_tgs_frame(raw_bytes: bytes) -> Optional[Image.Image]:
+def _sync_render_tgs_frame(raw_bytes: bytes) -> Optional[Image.Image]:
     if not HAS_TGS_RENDER or not raw_bytes:
         return None
     try:
@@ -241,29 +250,67 @@ def render_tgs_frame(raw_bytes: bytes) -> Optional[Image.Image]:
             output_width=128,
             output_height=128,
         )
-        return render_image_on_contrast_bg(png_bytes)
+        return _sync_render_image_on_contrast_bg(png_bytes)
     except Exception:
         return None
 
 
-def render_webm_frame(raw_bytes: bytes) -> Optional[Image.Image]:
+def _sync_render_webm_frame(raw_bytes: bytes) -> Optional[Image.Image]:
     if not HAS_WEBM_RENDER or not raw_bytes:
         return None
     try:
-        container = av.open(io.BytesIO(raw_bytes))
-        frames = []
-        for i, frame in enumerate(container.decode(video=0)):
-            frames.append(frame)
-            if i >= 12:
-                break
-        if not frames:
-            return None
-        chosen = frames[len(frames) // 2].to_image().convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
-        bg = Image.new("RGBA", (128, 128), (145, 145, 145, 255))
-        bg.alpha_composite(chosen)
-        return bg.convert("RGB")
+        with av.open(io.BytesIO(raw_bytes)) as container:
+            frames = []
+            for i, frame in enumerate(container.decode(video=0)):
+                frames.append(frame)
+                if i >= 8:
+                    break
+            if not frames:
+                return None
+            chosen = frames[len(frames) // 2].to_image().convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
+            bg = Image.new("RGBA", (128, 128), (145, 145, 145, 255))
+            bg.alpha_composite(chosen)
+            return bg.convert("RGB")
     except Exception:
         return None
+
+
+async def render_preview_async(
+    raw_bytes: bytes,
+    thumb_bytes: bytes,
+    is_animated: bool,
+    is_video: bool,
+) -> Optional[Image.Image]:
+    async with RENDER_SEM:
+        try:
+            if thumb_bytes:
+                img = await asyncio.wait_for(
+                    asyncio.to_thread(_sync_render_image_on_contrast_bg, thumb_bytes),
+                    timeout=5.0,
+                )
+                if img is not None:
+                    return img
+
+            if raw_bytes:
+                if is_animated:
+                    return await asyncio.wait_for(
+                        asyncio.to_thread(_sync_render_tgs_frame, raw_bytes),
+                        timeout=8.0,
+                    )
+                if is_video:
+                    return await asyncio.wait_for(
+                        asyncio.to_thread(_sync_render_webm_frame, raw_bytes),
+                        timeout=8.0,
+                    )
+                return await asyncio.wait_for(
+                    asyncio.to_thread(_sync_render_image_on_contrast_bg, raw_bytes),
+                    timeout=5.0,
+                )
+        except asyncio.TimeoutError:
+            logger.warning("Preview render timed out for an item")
+        except Exception:
+            pass
+    return None
 
 
 def classify_strict_category(orig_emoji: str, tgs_meta: Dict) -> Optional[List[str]]:
@@ -273,7 +320,6 @@ def classify_strict_category(orig_emoji: str, tgs_meta: Dict) -> Optional[List[s
     texts = [t.strip() for t in tgs_meta.get("texts", []) if t.strip()]
     names = " ".join(tgs_meta.get("names", [])).lower()
 
-    # 1. Цифры и символы клавиатуры (строго по значению)
     for t in texts:
         if t in DIGIT_KEYCAPS:
             return [DIGIT_KEYCAPS[t]]
@@ -288,7 +334,6 @@ def classify_strict_category(orig_emoji: str, tgs_meta: Dict) -> Optional[List[s
         if orig_emoji[0] in DIGIT_KEYCAPS and ("\u20e3" in orig_emoji or len(orig_emoji) == 1):
             return [DIGIT_KEYCAPS[orig_emoji[0]]]
 
-    # 2. Обычные одиночные буквы (латиница / кириллица) -> строго 🔡 🔠 🔤
     for t in texts:
         if re.fullmatch(r"[A-Za-zА-Яа-яЁё]", t):
             return LETTER_EMOJIS
@@ -301,7 +346,7 @@ def classify_strict_category(orig_emoji: str, tgs_meta: Dict) -> Optional[List[s
     return None
 
 
-def build_grid_image(items: List[Tuple[int, Optional[Image.Image]]]) -> Optional[str]:
+def _sync_build_grid_image(items: List[Tuple[int, Optional[Image.Image]]]) -> Optional[str]:
     valid = [(idx, im) for idx, im in items if im is not None]
     if not valid:
         return None
@@ -318,7 +363,7 @@ def build_grid_image(items: List[Tuple[int, Optional[Image.Image]]]) -> Optional
         canvas.paste(im, (x0, y0))
         draw.text((x0 + 4, r * cell_h + 5), f"#{idx}", fill=(255, 255, 255))
     buf = io.BytesIO()
-    canvas.save(buf, format="JPEG", quality=85)
+    canvas.save(buf, format="JPEG", quality=82)
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
@@ -338,10 +383,8 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
     if not OPENROUTER_API_KEY:
         return {}
     models = [
-        "google/gemma-4-31b-it:free",
-        "google/gemma-4-26b-a4b-it:free",
+        "google/gemma-3-27b-it:free",
         "qwen/qwen2.5-vl-72b-instruct:free",
-        "nvidia/nemotron-3.5-super-vl:free",
         "openrouter/free",
     ]
     headers = {
@@ -360,18 +403,18 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
         payload = {
             "model": model,
             "messages": [{"role": "user", "content": content}],
-            "temperature": 0.2,
-            "max_tokens": 900,
+            "temperature": 0.25,
+            "max_tokens": 700,
         }
         try:
             async with session.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers=headers,
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=30),
+                timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 if resp.status == 429:
-                    await asyncio.sleep(1.5)
+                    await asyncio.sleep(1.0)
                     continue
                 if resp.status != 200:
                     continue
@@ -381,7 +424,7 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
                 if parsed:
                     return parsed
         except Exception:
-            await asyncio.sleep(0.5)
+            continue
     return {}
 
 
@@ -392,23 +435,23 @@ async def query_groq(session: aiohttp.ClientSession, prompt: str) -> Dict[int, L
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "Content-Type": "application/json",
     }
-    models = ["llama-3.3-70b-versatile", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
+    models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
     for model in models:
         payload = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2,
-            "max_tokens": 900,
+            "temperature": 0.25,
+            "max_tokens": 700,
         }
         try:
             async with session.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers=headers,
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=20),
+                timeout=aiohttp.ClientTimeout(total=12),
             ) as resp:
                 if resp.status == 429:
-                    await asyncio.sleep(1.5)
+                    await asyncio.sleep(1.0)
                     continue
                 if resp.status != 200:
                     continue
@@ -419,7 +462,7 @@ async def query_groq(session: aiohttp.ClientSession, prompt: str) -> Dict[int, L
                 if parsed:
                     return parsed
         except Exception:
-            await asyncio.sleep(0.5)
+            continue
     return {}
 
 
@@ -466,15 +509,17 @@ KEYWORD_EMOJIS = [
 ]
 
 
-def smart_local_fallback(orig_emoji: str, tgs_meta: Dict) -> List[str]:
+def smart_local_fallback(orig_emoji: str, tgs_meta: Dict, item_idx: int = 0) -> List[str]:
     blob = (" ".join(tgs_meta.get("texts", [])) + " " + " ".join(tgs_meta.get("names", []))).lower()
     for keys, ems in KEYWORD_EMOJIS:
         if any(k in blob for k in keys):
             return ems[:4]
     norm = normalize_telegram_emoji(orig_emoji)
+    pool = DIVERSE_FALLBACK_POOLS[item_idx % len(DIVERSE_FALLBACK_POOLS)]
     if norm and norm not in {"😊", "🤩", "😀", "🔤", "🔠", "🔡"}:
-        return [norm, "✨", "💫"]
-    return ["✨", "💫", "⭐"]
+        res = [norm] + [e for e in pool if e != norm]
+        return res[:3]
+    return pool[:3]
 
 
 async def analyze_batch(
@@ -483,7 +528,13 @@ async def analyze_batch(
     sem: asyncio.Semaphore,
 ) -> Dict[int, List[str]]:
     async with sem:
-        b64_grid = build_grid_image([(it["idx"], it["preview"]) for it in batch_items])
+        b64_grid = await asyncio.to_thread(
+            _sync_build_grid_image,
+            [(it["idx"], it["preview"]) for it in batch_items],
+        )
+        for it in batch_items:
+            it["preview"] = None
+
         desc_lines = []
         for it in batch_items:
             meta = it["meta"]
@@ -500,34 +551,41 @@ async def analyze_batch(
 
         prompt = (
             "Перед тобой пронумерованные иконки/стикеры Telegram (#N) на сером фоне и их метаданные.\n"
-            "Многие из них — значки из символьных шрифтов (FontAwesome, Material Icons и др.) или векторные иконки.\n"
-            "Для КАЖДОГО номера #N внимательно посмотри на визуальный смысл иконки и подбери 2, 3 или 4 РАЗНЫХ подходящих Unicode-эмодзи.\n"
-            "Строгие правила:\n"
-            "- Минимум 2, максимум 4 разных эмодзи на каждый номер #N.\n"
-            "- Не используй цифры (0️⃣-9️⃣) и буквенные блоки (🔡🔠🔤) для обычных значков и иконок.\n"
-            "- Отвечай СТРОГО списком без пояснений:\n"
-            "#1: 🔒 🛡 🔑\n"
-            "#2: ⚙ 🔧 🛠\n\n"
+            "Для КАЖДОГО номера #N подбери 2, 3 или 4 РАЗНЫХ подходящих Unicode-эмодзи, максимально точно описывающих объект или смысл.\n"
+            "Правила:\n"
+            "- Минимум 2, максимум 4 разных эмодзи на номер.\n"
+            "- Избегай шаблонных повторов вроде ✨ 💫 ⭐, подбирай конкретные предметные эмодзи.\n"
+            "- Не используй цифры (0️⃣-9️⃣) и буквы (🔡🔠🔤) для обычных иконок.\n"
+            "- Отвечай СТРОГО списком:\n"
+            "#1: 🔒 🛡 🔑\n\n"
             "Список:\n" + "\n".join(desc_lines)
         )
 
-        res = await query_openrouter(session, prompt, b64_grid)
+        res = {}
+        try:
+            res = await asyncio.wait_for(query_openrouter(session, prompt, b64_grid), timeout=35.0)
+        except Exception:
+            res = {}
+
         missing = [it for it in batch_items if it["idx"] not in res or len(res[it["idx"]]) < 2]
         if missing:
             miss_lines = [line for line in desc_lines if any(line.startswith(f"#{m['idx']}:") for m in missing)]
             groq_prompt = (
-                "Подбери 2–4 подходящих по смыслу Unicode-эмодзи для каждого пункта.\n"
+                "Подбери 2–4 конкретных подходящих по смыслу Unicode-эмодзи для каждого пункта.\n"
                 "Формат строго: #N: 🔒 🛡 🔑\n\n" + "\n".join(miss_lines)
             )
-            groq_res = await query_groq(session, groq_prompt)
-            for k, v in groq_res.items():
-                if len(v) >= 2:
-                    res[k] = v
+            try:
+                groq_res = await asyncio.wait_for(query_groq(session, groq_prompt), timeout=20.0)
+                for k, v in groq_res.items():
+                    if len(v) >= 2:
+                        res[k] = v
+            except Exception:
+                pass
 
         for it in batch_items:
             idx = it["idx"]
             if idx not in res or len(res[idx]) < 2:
-                res[idx] = smart_local_fallback(it["orig"], it["meta"])
+                res[idx] = smart_local_fallback(it["orig"], it["meta"], idx)
             else:
                 res[idx] = res[idx][:4]
         return res
@@ -535,17 +593,17 @@ async def analyze_batch(
 
 async def download_file_safe(bot: Bot, file_id: str, sem: asyncio.Semaphore) -> bytes:
     async with sem:
-        for attempt in range(4):
+        for attempt in range(3):
             try:
-                f_info = await bot.get_file(file_id)
+                f_info = await asyncio.wait_for(bot.get_file(file_id), timeout=10.0)
                 buf = io.BytesIO()
-                await bot.download_file(f_info.file_path, buf)
-                await asyncio.sleep(0.08)
+                await asyncio.wait_for(bot.download_file(f_info.file_path, buf), timeout=15.0)
+                await asyncio.sleep(0.05)
                 return buf.getvalue()
             except TelegramRetryAfter as e:
                 await asyncio.sleep(e.retry_after + 1.0)
             except Exception:
-                await asyncio.sleep(0.6 * (attempt + 1))
+                await asyncio.sleep(0.5 * (attempt + 1))
         return b""
 
 
@@ -585,14 +643,15 @@ async def cmd_start(message: Message):
         return
     await message.answer(
         "Привет! Пришли ссылку на набор эмодзи или стикеров (`t.me/addemoji/...` или `t.me/addstickers/...`).\n"
-        "Я сделаю чистую копию пака без флуд-ошибок, распознаю символьные шрифты, цифры, буквы и подберу 2–4 смысловых эмодзи к каждой иконке!",
+        "Я сделаю чистую копию пака, распознаю символьные шрифты, цифры, буквы и подберу 2–4 смысловых эмодзи к каждой иконке!",
         parse_mode="Markdown",
     )
 
 
 @dp.message(F.text)
 async def handle_link(message: Message, bot: Bot):
-    if not is_allowed(message.from_user.id):
+    user_id = message.from_user.id
+    if not is_allowed(user_id):
         await message.answer("⛔️ Доступ запрещён, это частный бот.")
         return
 
@@ -605,13 +664,24 @@ async def handle_link(message: Message, bot: Bot):
         )
         return
 
-    pack_kind = m.group(1)
-    pack_name = m.group(2)
+    if user_id in ACTIVE_USERS:
+        await message.answer("⏳ Предыдущий набор ещё собирается. Дождись завершения, чтобы не перегрузить сервер.")
+        return
+
+    ACTIVE_USERS.add(user_id)
+    try:
+        await process_sticker_pack(message, bot, m.group(1), m.group(2))
+    finally:
+        ACTIVE_USERS.discard(user_id)
+        gc.collect()
+
+
+async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_name: str):
     raw_status = await message.answer("⏳ Получаю информацию о наборе...")
     status = StatusUpdater(raw_status)
 
     try:
-        sticker_set = await bot.get_sticker_set(pack_name)
+        sticker_set = await asyncio.wait_for(bot.get_sticker_set(pack_name), timeout=15.0)
     except Exception as e:
         await status.update(f"❌ Не удалось получить набор: `{e}`", force=True)
         return
@@ -625,12 +695,13 @@ async def handle_link(message: Message, bot: Bot):
     me = await bot.get_me()
     bot_username = me.username
 
-    await status.update(f"📥 Загружаю и рендерю превью ({total} шт.)...", force=True)
+    await status.update(f"📥 Загружаю и анализирую превью ({total} шт.)...", force=True)
 
-    dl_sem = asyncio.Semaphore(4)
-    items_data: List[Dict] = []
+    dl_sem = asyncio.Semaphore(5)
+    done_count = 0
 
     async def prepare_item(idx: int, st) -> Dict:
+        nonlocal done_count
         raw_bytes = b""
         thumb_bytes = b""
 
@@ -642,26 +713,26 @@ async def handle_link(message: Message, bot: Bot):
             raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
 
         tgs_meta = (
-            parse_tgs_metadata(raw_bytes)
-            if st.is_animated
-            else {"texts": [], "fonts": [], "names": [], "rotations": [], "is_icon_font": False, "is_tgs": False}
+            await asyncio.to_thread(parse_tgs_metadata, raw_bytes)
+            if st.is_animated and raw_bytes
+            else {"texts": [], "fonts": [], "names": [], "is_icon_font": False, "is_tgs": False}
         )
 
+        strict = classify_strict_category(st.emoji or "", tgs_meta)
         preview_img = None
-        if thumb_bytes:
-            preview_img = render_image_on_contrast_bg(thumb_bytes)
-        if preview_img is None and raw_bytes:
-            if st.is_animated:
-                preview_img = render_tgs_frame(raw_bytes)
-            elif st.is_video:
-                preview_img = render_webm_frame(raw_bytes)
-            else:
-                preview_img = render_image_on_contrast_bg(raw_bytes)
+        if strict is None:
+            preview_img = await render_preview_async(raw_bytes, thumb_bytes, st.is_animated, st.is_video)
+            if preview_img is None and st.thumbnail and not thumb_bytes:
+                tb = await download_file_safe(bot, st.thumbnail.file_id, dl_sem)
+                if tb:
+                    preview_img = await render_preview_async(b"", tb, False, False)
 
-        if preview_img is None and st.thumbnail and not thumb_bytes:
-            tb = await download_file_safe(bot, st.thumbnail.file_id, dl_sem)
-            if tb:
-                preview_img = render_image_on_contrast_bg(tb)
+        if not st.is_animated:
+            raw_bytes = b""
+
+        done_count += 1
+        if done_count % 15 == 0 or done_count == total:
+            await status.update(f"📥 Подготовлено: **{done_count} / {total}**...")
 
         return {
             "idx": idx,
@@ -670,6 +741,7 @@ async def handle_link(message: Message, bot: Bot):
             "orig": st.emoji or "",
             "meta": tgs_meta,
             "preview": preview_img,
+            "strict": strict,
         }
 
     tasks = [prepare_item(i, st) for i, st in enumerate(stickers, start=1)]
@@ -679,18 +751,17 @@ async def handle_link(message: Message, bot: Bot):
     need_ai: List[Dict] = []
 
     for item in items_data:
-        strict = classify_strict_category(item["orig"], item["meta"])
-        if strict:
-            assigned[item["idx"]] = strict
+        if item["strict"]:
+            assigned[item["idx"]] = item["strict"]
         else:
             need_ai.append(item)
 
     if need_ai:
         await status.update(
-            f"🧠 Нейросеть распознаёт {len(need_ai)} из {total} иконок (символьные шрифты и значки)...",
+            f"🧠 Нейросеть распознаёт {len(need_ai)} из {total} иконок...",
             force=True,
         )
-        ai_sem = asyncio.Semaphore(3)
+        ai_sem = asyncio.Semaphore(2)
         batch_size = 12
         batches = [need_ai[start:start + batch_size] for start in range(0, len(need_ai), batch_size)]
 
@@ -699,6 +770,10 @@ async def handle_link(message: Message, bot: Bot):
             results = await asyncio.gather(*ai_tasks)
             for r in results:
                 assigned.update(r)
+
+    for it in items_data:
+        it["preview"] = None
+    gc.collect()
 
     await status.update(f"📦 Создаю новый набор в Telegram ({total} шт.)...", force=True)
 
@@ -727,7 +802,7 @@ async def handle_link(message: Message, bot: Bot):
             fmt = "static"
             ext = "webp"
 
-        emojis = assigned.get(it["idx"], ["✨", "💫", "⭐"])
+        emojis = assigned.get(it["idx"], random.choice(DIVERSE_FALLBACK_POOLS))
         sticker_source = (
             BufferedInputFile(it["raw_bytes"], filename=f"item_{it['idx']}.{ext}")
             if it["raw_bytes"]
@@ -742,12 +817,15 @@ async def handle_link(message: Message, bot: Bot):
     first_batch = [make_input_sticker(it) for it in items_data[:50]]
     for attempt in range(4):
         try:
-            await bot.create_new_sticker_set(
-                user_id=message.from_user.id,
-                name=new_short_name,
-                title=new_title,
-                stickers=first_batch,
-                sticker_type=sticker_type,
+            await asyncio.wait_for(
+                bot.create_new_sticker_set(
+                    user_id=message.from_user.id,
+                    name=new_short_name,
+                    title=new_title,
+                    stickers=first_batch,
+                    sticker_type=sticker_type,
+                ),
+                timeout=45.0,
             )
             break
         except TelegramRetryAfter as e:
@@ -759,16 +837,22 @@ async def handle_link(message: Message, bot: Bot):
                 return
             await asyncio.sleep(2.0)
 
+    for it in items_data[:50]:
+        it["raw_bytes"] = b""
+
     if total > 50:
         for idx in range(50, total):
             inp = make_input_sticker(items_data[idx])
             added = False
-            for attempt in range(6):
+            for attempt in range(5):
                 try:
-                    await bot.add_sticker_to_set(
-                        user_id=message.from_user.id,
-                        name=new_short_name,
-                        sticker=inp,
+                    await asyncio.wait_for(
+                        bot.add_sticker_to_set(
+                            user_id=message.from_user.id,
+                            name=new_short_name,
+                            sticker=inp,
+                        ),
+                        timeout=25.0,
                     )
                     added = True
                     break
@@ -785,8 +869,9 @@ async def handle_link(message: Message, bot: Bot):
                 except Exception:
                     await asyncio.sleep(1.5 * (attempt + 1))
 
+            items_data[idx]["raw_bytes"] = b""
             if added:
-                await asyncio.sleep(1.15)
+                await asyncio.sleep(1.1)
                 if (idx + 1) % 15 == 0 or (idx + 1) == total:
                     await status.update(f"📦 Добавлено в набор: **{idx + 1} / {total}**...")
 
