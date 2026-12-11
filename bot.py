@@ -1,288 +1,917 @@
 import os
-import io
 import re
-import gzip
+import io
+import gc
 import json
+import gzip
+import time
+import math
+import base64
+import random
 import asyncio
 import logging
-from typing import List, Tuple, Optional
+from typing import List, Dict, Tuple, Optional
 
-from aiogram import Bot, Dispatcher, F, Router
-from aiogram.types import Message, BufferedInputFile, InputSticker
+import aiohttp
+from aiohttp import web
+from PIL import Image, ImageDraw
+from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
 from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
-from PIL import Image
-import google.generativeai as genai
+from aiogram.types import Message, InputSticker, BufferedInputFile
 
-# ================= КОНФИГУРАЦИЯ =================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_TELEGRAM_BOT_TOKEN")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "YOUR_GEMINI_API_KEY")
+try:
+    from lottie.importers.core import import_tgs
+    from lottie.exporters.svg import export_svg
+    import cairosvg
+    HAS_TGS_RENDER = True
+except Exception:
+    HAS_TGS_RENDER = False
 
-# Лимит параллельных запросов (защита от FloodWait и таймаутов)
-MAX_CONCURRENT_AI = 10
-MAX_CONCURRENT_TG = 5
+try:
+    import av
+    HAS_WEBM_RENDER = True
+except Exception:
+    HAS_WEBM_RENDER = False
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger("podbor4ik")
 
-# Настройка Gemini 2.5 Flash (максимальная скорость и точность распознавания)
-genai.configure(api_key=GEMINI_API_KEY)
-ai_model = genai.GenerativeModel("gemini-2.5-flash")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+RENDER_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://podbor4ik.onrender.com").strip()
 
-router = Router()
-ai_semaphore = asyncio.Semaphore(MAX_CONCURRENT_AI)
-tg_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TG)
+ALLOWED_USER_IDS = {473133388, 6829293240}
+extra_ids = os.environ.get("ALLOWED_USER_ID", "").strip()
+if extra_ids:
+    for part in re.split(r"[,\s;]+", extra_ids):
+        if part.isdigit():
+            ALLOWED_USER_IDS.add(int(part))
+
+RENDER_SEM = asyncio.Semaphore(3)
+ACTIVE_USERS: set[int] = set()
+
+DIGIT_KEYCAPS = {
+    "0": "0\ufe0f\u20e3",
+    "1": "1\ufe0f\u20e3",
+    "2": "2\ufe0f\u20e3",
+    "3": "3\ufe0f\u20e3",
+    "4": "4\ufe0f\u20e3",
+    "5": "5\ufe0f\u20e3",
+    "6": "6\ufe0f\u20e3",
+    "7": "7\ufe0f\u20e3",
+    "8": "8\ufe0f\u20e3",
+    "9": "9\ufe0f\u20e3",
+    "#": "#\ufe0f\u20e3",
+    "*": "*\ufe0f\u20e3",
+}
+
+LETTER_EMOJIS = ["🔡", "🔤"]
+
+SAFE_BASE_EMOJIS = set(
+    "😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😙🥲😋😛😜🤪😝🤑🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬🤥😌😔😪🤤😴😷🤒🤕🤢🤮🤧🥵🥶🥴😵🤯🤠🥳🥸😎🤓🧐😕😟🙁☹😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤬😈👿💀☠💩🤡👹👺👻👽👾🤖😺😸😹😻😼😽🙀😿😾"
+    "👋🤚🖐✋🖖👌🤌🤏✌🤞🤟🤘🤙👈👉👆🖕👇☝👍👎✊👊🤛🤜👏🙌👐🤲🤝🙏✍💅🤳💪🦾🦿🦵🦶👂🦻👃🧠🫀🫁🦷🦴👀👁👅👄"
+    "👶🧒🧑👱👨🧔👩🧓👴👵🙍🙎🙅🙆💁🙋🧏🙇🤦🤷👮🕵💂🥷👷🤴👸👳👲🧕🤵👰🤰🤱👼🎅🤶🦸🦹🧙🧚🧛🧜🧝🧞🧟💆💇🚶🧍🧎🏃💃🕺🕴👯🧖🧗🤺🏇⛷🏂🏌🏄🚣🏊⛹🏋🚴🚵🤸🤼🤽🤾🤹🧘🛀🛌"
+    "🐵🐒🦍🦧🐶🐕🦮🐕‍🦺🐩🐺🦊🦝🐱🐈🦁🐯🐅🐆🐴🐎🦄🦓🦌🦬🐮🐂🐃🐄🐷🐖🐗🐽🐏🐑🐐🐪🐫🦙🦒🐘🦣🦏🦛🐭🐁🐀🐹🐰🐇🐿🦫🦔🦇🐻🐨🐼🦥🦦🦨🦘🦡🐾🦃🐔🐓🐣🐤🐥🐦🐧🕊🦅🦆🦢🦉🦤🦩🦚🦜🐸🐊🐢🦎🐍🐲🐉🦕🦖🐳🐋🐬🦭🐟🐠🐡🦈🐙🐚🐌🦋🐛🐜🐝🪲🐞🦗🪳🕷🕸🦂🦟🪰🪱🦠"
+    "💐🌸💮🪷🏵🌹🥀🌺🌻🌼🌷🌱🪴🌲🌳🌴🌵🌾🌿☘🍀🍁🍂🍃🍄🌰🦀🦞🦐🦑🦪"
+    "🍇🍈🍉🍊🍋🍌🍍🥭🍎🍏🍐🍑🍒🍓🫐🥝🍅🫒🥥🥑🍆🥔🥕🌽🌶🫑🥒🥬🥦🧄🧅🥜🫘🍞🥐🥖🫓🥨🥯🥞🧇🧀🍖🍗🥩🥓🍔🍟🍕🌭🥪🌮🌯🫔🥙🧆🥚🍳🥘🍲🫕🥣🥗🍿🧈🧂🥫🍱🍘🍙🍚🍛🍜🍝🍠🍢🍣🍤🍥🥮🍡🥟🥠🥡🍦🍧🍨🍩🍪🎂🍰🧁🥧🍫🍬🍭🍮🍯🍼🥛☕🫖🍵🍶🍾🍷🍸🍹🍺🍻🥂🥃🫗🥤🧋🧃🧉🧊"
+    "🌍🌎🌏🌐🗺🧭🏔⛰🌋🗻🏕🏖🏜🏝🏞🏟🏛🏗🧱🪨🪵🛖🏘🏚🏠🏡🏢🏣🏤🏥🏦🏨🏩🏪🏫🏬🏭🏯🏰💒🗼🗽⛪🕌🛕🕍⛩🕋⛲⛺🌁🌃🏙🌄🌅🌆🌇🌉♨🎠🎡🎢💈🎪🚂🚃🚄🚅🚆🚇🚈🚉🚊🚝🚞🚋🚌🚍🚎🚐🚑🚒🚓🚔🚕🚖🚗🚘🚙🛻🚚🚛🚜🏎🏍🛵🦽🦼🛺🚲🛴🛹🛼🚏🛣🛤🛢⛽🚨🚥🚦🛑🚧⚓⛵🛶🚤🛳⛴🛥🚢✈🛩🛫🛬🪂💺🚁🚟🚠🚡🛰🚀🛸"
+    "🛎🧳⌛⏳⌚⏰⏱⏲🕰🕛🕧🕐🕜🕑🕝🕒🕞🕓🕟🕔🕠🕕🕡🕖🕢🕗🕣🕘🕤🕙🕥🕚🕦🌑🌒🌓🌔🌕🌖🌗🌘🌙🌚🌛🌜🌡☀🌝🌞🪐⭐🌟🌠🌌☁⛅⛈🌤🌥🌦🌧🌨🌩🌪🌫🌬🌀🌈🌂☂☔⛱⚡❄☃⛄☄🔥💧🌊"
+    "🎃🎄🎆🎇🧨✨🎈🎉🎊🎋🎍🎎🎏🎐🎑🧧🎀🎁🎗🎟🎫🎖🏆🏅🥇🥈🥉⚽⚾🥎🏀🏐🏈🏉🎾🥏🎳🏏🏑🏒🥍🏓🏸🥊🥋🥅⛳⛸🎣🤿🎽🎿🛷🥌🎯🪀🪁🎱🔮🪄🧿🎮🕹🎰🎲🧩🧸🪅🪩♠♥♦♣♟🃏🀄🎴🎭🖼🎨🧵🪡🧶🪢"
+    "👓🕶🥽🥼🦺👔👕👖🧣🧤🧥🧦👗👘🥻🩱🩲🩳👙👚👛👜👝🛍🎒🩴👞👟🥾🥿👠👡🩰👢👑👒🎩🎓🧢🪖⛑📿💄💍💎"
+    "🔇🔈🔉🔊📢📣📯🔔🔕🎼🎵🎶🎙🎚🎛🎤🎧📻🎷🪗🎸🎹🎺🎻🪕🥁🪘📱📲☎📞📟📠🔋🔌💻🖥🖨⌨🖱🖲💽💾💿📀🧮🎥🎞📽🎬📺📷📸📹📼🔍🔎🕯💡🔦🏮🪔📔📕📖📗📘📙📚📓📒📃📜📄📰🗞📑🔖🏷💰🪙💴💵💶💷💸💳🧾💹✉📧📨📩📤📥📦📫📪📬📭📮🗳✏✒🖋🖊🖌🖍📝💼📁📂🗂📅📆🗒🗓📇📈📉📊📋📌📍📎🖇📏📐✂🗃🗄🗑🔒🔓🔏🔐🔑🗝🔨🪓⛏⚒🛠🗡⚔🔫🪃🏹🛡🪚🔧🪛🔩⚙🗜⚖🦯🔗⛓🪝🧰🧲🪜⚗🧪🧫🧬🔬🔭📡💉🩸💊🩹🩼🩺🚪🛗🪞🪟🛏🛋🪑🚽🪠🚿🛁🪤🪒🧴🧷🧹🧺🧻🪣🧼🫧🪥🧽🧯🛒🚬⚰🪦⚱🗿🪧🪪"
+    "🏧🚮🚰♿🚹🚺🚻🚼🚾🛂🛃🛄🛅⚠🚸⛔🚫🚳🚭🚯🚱🚷📵🔞☢☣⬆↗➡↘⬇↙⬅↖↕↔↩↪⤴⤵🔃🔄🔙🔚🔛🔜🔝🛐⚛🕉✡☸☯✝☦☪☮🕎🔯♈♉♊♋♌♍♎♏♐♑♒♓⛎🔀🔁🔂▶⏩⏭⏯◀⏪⏮🔼⏫🔽⏬⏸⏹⏺⏏🎦🔅🔆📶📳📴♀♂⚧✖➕➖➗♾‼⁉❓❔❕❗〰💱💲⚕♻⚜🔱📛🔰⭕✅☑✔❌❎➰➿〽✳✴❇©®™"
+    "🔟🔠🔡🔢🔣🔤🅰🆎🅱🆑🆒🆓ℹ🆔Ⓜ🆕🆖🅾🆗🅿🆘🆙🆚🈁🈂🈷🈶🈯🉐🈹🈚🈲🉑🈸🈴🈳㊗㊙🈺🈵🔴🟠🟡🟢🔵🟣🟤⚫⚪🟥🟧🟨🟩🟦🟪🟫⬛⬜◼◻◾◽▪▫🔶🔷🔸🔹🔺🔻💠🔘🔳🔲🏁🚩🎌🏴🏳"
+)
+
+DIVERSE_FALLBACK_POOLS = [
+    ["🎨", "✨"],
+    ["🔮", "💫"],
+    ["🧩", "🎯"],
+    ["💠", "🔷"],
+    ["⚡", "🔥"],
+    ["🌈", "☀"],
+    ["🎭", "🎉"],
+    ["🧭", "🌐"],
+    ["💎", "👑"],
+    ["🪐", "🚀"],
+]
 
 
-def render_sticker_to_png(file_bytes: bytes, is_animated: bool, is_video: bool) -> Optional[bytes]:
-    """
-    Извлекает статичный PNG-кадр из стикера (WEBP, TGS) для отправки в нейросеть.
-    """
-    try:
-        if is_animated:
-            # Распаковка TGS (gzip JSON Lottie) и извлечение базового кадра или рендер
-            raw_json = gzip.decompress(file_bytes).decode("utf-8")
-            # Если установлен rlottie-python / cairosvg, можно рендерить полноценно,
-            # здесь используем fallback-извлечение встроенных ассетов или базовую отрисовку
-            data = json.loads(raw_json)
-            for asset in data.get("assets", []):
-                p = asset.get("p", "")
-                if p.startswith("data:image/"):
-                    import base64
-                    b64_data = p.split(",", 1)[1]
-                    img = Image.open(io.BytesIO(base64.b64decode(b64_data))).convert("RGBA")
-                    img.thumbnail((256, 256))
-                    out = io.BytesIO()
-                    img.save(out, format="PNG")
-                    return out.getvalue()
-            return None
-        elif not is_video:
-            img = Image.open(io.BytesIO(file_bytes)).convert("RGBA")
-            # Белый фон для лучшего распознавания темных иконок
-            bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
-            bg.paste(img, (0, 0), img)
-            bg = bg.convert("RGB")
-            bg.thumbnail((256, 256))
-            out = io.BytesIO()
-            bg.save(out, format="PNG")
-            return out.getvalue()
-    except Exception as e:
-        logger.warning(f"Ошибка конвертации превью для ИИ: {e}")
+def normalize_telegram_emoji(ch: str) -> Optional[str]:
+    if not ch:
+        return None
+    ch = ch.strip()
+    if ch in DIGIT_KEYCAPS.values():
+        return ch
+    if len(ch) == 1 and ch in DIGIT_KEYCAPS:
+        return DIGIT_KEYCAPS[ch]
+    if len(ch) >= 2 and ch[0] in DIGIT_KEYCAPS and "\u20e3" in ch:
+        return DIGIT_KEYCAPS[ch[0]]
+    clean = ch.replace("\ufe0f", "").replace("\ufe0e", "")
+    if clean in SAFE_BASE_EMOJIS:
+        return clean
+    if ch in SAFE_BASE_EMOJIS:
+        return ch
     return None
 
 
-async def pick_emojis_via_ai(image_bytes: Optional[bytes], fallback_emoji: str) -> List[str]:
-    """
-    Подбирает 1-2 стандартных эмодзи по изображению с помощью Gemini.
-    """
-    if not image_bytes:
-        return [fallback_emoji] if fallback_emoji else ["😀"]
+def format_emoji_list(raw_list: List[str], min_count: int = 1, max_count: int = 2) -> List[str]:
+    res = []
+    for item in raw_list:
+        norm = normalize_telegram_emoji(item)
+        if norm and norm not in res:
+            res.append(norm)
+        if len(res) >= max_count:
+            break
+    return res if len(res) >= min_count else []
 
-    prompt = (
-        "Посмотри на этот кастомный эмодзи или иконку. "
-        "Подбери 1 или максимум 2 самых точных стандартных Unicode-эмодзи для подсказок в Telegram. "
-        "Верни ТОЛЬКО сами символы эмодзи подряд без пробелов, запятых, слов и пояснений. "
-        "Пример ответа: 🔥❤️ или 🚀"
+
+def extract_emojis_from_text(text: str) -> List[str]:
+    found = []
+    for m in re.finditer(r"([0-9#*])\ufe0f?\u20e3", text):
+        found.append(DIGIT_KEYCAPS[m.group(1)])
+    for ch in text:
+        norm = normalize_telegram_emoji(ch)
+        if norm and norm not in found:
+            found.append(norm)
+    return found
+
+
+def is_icon_font_text(text: str, font_names: List[str]) -> bool:
+    font_blob = " ".join(font_names).lower()
+    icon_font_markers = (
+        "awesome", "material", "icon", "glyph", "wingding", "webding",
+        "symbol", "icomoon", "feather", "remix", "fluent", "sf-pro-display",
+        "phosphor", "tabler", "heroicon", "lucide", "bootstrap", "ionicons"
     )
+    if any(m in font_blob for m in icon_font_markers):
+        return True
+    for ch in text:
+        code = ord(ch)
+        if 0xE000 <= code <= 0xF8FF or 0xF0000 <= code <= 0xFFFFD:
+            return True
+    return False
 
-    async with ai_semaphore:
+
+def parse_tgs_metadata(raw_bytes: bytes) -> Dict:
+    info = {
+        "texts": [],
+        "fonts": [],
+        "names": [],
+        "is_icon_font": False,
+        "is_tgs": False,
+    }
+    if not raw_bytes:
+        return info
+    try:
+        data = gzip.decompress(raw_bytes)
+        obj = json.loads(data.decode("utf-8", errors="ignore"))
+        info["is_tgs"] = True
+    except Exception:
+        return info
+
+    def walk(node):
+        if isinstance(node, dict):
+            nm = node.get("nm")
+            if isinstance(nm, str) and nm.strip():
+                clean_nm = nm.strip()
+                if not re.match(
+                    r"^(Layer|Shape|Group|Fill|Stroke|Transform|Path|Trim|Ellipse|Rectangle|Polystar|Слой|Фигура|Группа)\s*\d*$",
+                    clean_nm,
+                    re.I,
+                ):
+                    if clean_nm not in info["names"] and len(info["names"]) < 10:
+                        info["names"].append(clean_nm)
+
+            f_name = node.get("fName") or node.get("fFamily")
+            if isinstance(f_name, str) and f_name.strip():
+                if f_name.strip() not in info["fonts"]:
+                    info["fonts"].append(f_name.strip())
+
+            t_obj = node.get("t")
+            if isinstance(t_obj, dict):
+                d_obj = t_obj.get("d")
+                if isinstance(d_obj, dict) and isinstance(d_obj.get("k"), list):
+                    for kf in d_obj["k"]:
+                        s_dict = kf.get("s", {}) if isinstance(kf, dict) else {}
+                        s_val = s_dict.get("t")
+                        font_val = s_dict.get("f")
+                        if isinstance(font_val, str) and font_val.strip():
+                            if font_val.strip() not in info["fonts"]:
+                                info["fonts"].append(font_val.strip())
+                        if isinstance(s_val, str) and s_val.strip():
+                            if s_val.strip() not in info["texts"]:
+                                info["texts"].append(s_val.strip())
+
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for el in node:
+                walk(el)
+
+    walk(obj)
+    for txt in info["texts"]:
+        if is_icon_font_text(txt, info["fonts"]):
+            info["is_icon_font"] = True
+            break
+    if not info["texts"] and any(
+        m in " ".join(info["fonts"]).lower()
+        for m in ("awesome", "material", "icon", "glyph", "wingding", "webding", "symbol", "icomoon")
+    ):
+        info["is_icon_font"] = True
+
+    return info
+
+
+def _sync_render_image_on_contrast_bg(img_bytes: bytes) -> Optional[Image.Image]:
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as im:
+            im.seek(0)
+            rgba = im.convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
+            bg = Image.new("RGBA", (128, 128), (145, 145, 145, 255))
+            bg.alpha_composite(rgba)
+            return bg.convert("RGB")
+    except Exception:
+        return None
+
+
+def _sync_render_tgs_frame(raw_bytes: bytes) -> Optional[Image.Image]:
+    if not HAS_TGS_RENDER or not raw_bytes:
+        return None
+    try:
+        anim = import_tgs(io.BytesIO(raw_bytes))
+        mid_frame = int((anim.in_point + anim.out_point) / 2)
+        svg_buf = io.StringIO()
+        export_svg(anim, svg_buf, frame=mid_frame)
+        png_bytes = cairosvg.svg2png(
+            bytestring=svg_buf.getvalue().encode("utf-8"),
+            output_width=128,
+            output_height=128,
+        )
+        return _sync_render_image_on_contrast_bg(png_bytes)
+    except Exception:
+        return None
+
+
+def _sync_render_webm_frame(raw_bytes: bytes) -> Optional[Image.Image]:
+    if not HAS_WEBM_RENDER or not raw_bytes:
+        return None
+    try:
+        with av.open(io.BytesIO(raw_bytes)) as container:
+            frames = []
+            for i, frame in enumerate(container.decode(video=0)):
+                frames.append(frame)
+                if i >= 8:
+                    break
+            if not frames:
+                return None
+            chosen = frames[len(frames) // 2].to_image().convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
+            bg = Image.new("RGBA", (128, 128), (145, 145, 145, 255))
+            bg.alpha_composite(chosen)
+            return bg.convert("RGB")
+    except Exception:
+        return None
+
+
+async def render_preview_async(
+    raw_bytes: bytes,
+    thumb_bytes: bytes,
+    is_animated: bool,
+    is_video: bool,
+) -> Optional[Image.Image]:
+    async with RENDER_SEM:
         try:
-            image_part = {"mime_type": "image/png", "data": image_bytes}
-            response = await asyncio.to_thread(
-                ai_model.generate_content,
-                [prompt, image_part],
-                generation_config={"temperature": 0.2, "max_output_tokens": 15}
+            if thumb_bytes:
+                img = await asyncio.wait_for(
+                    asyncio.to_thread(_sync_render_image_on_contrast_bg, thumb_bytes),
+                    timeout=5.0,
+                )
+                if img is not None:
+                    return img
+
+            if raw_bytes:
+                if is_animated:
+                    return await asyncio.wait_for(
+                        asyncio.to_thread(_sync_render_tgs_frame, raw_bytes),
+                        timeout=8.0,
+                    )
+                if is_video:
+                    return await asyncio.wait_for(
+                        asyncio.to_thread(_sync_render_webm_frame, raw_bytes),
+                        timeout=8.0,
+                    )
+                return await asyncio.wait_for(
+                    asyncio.to_thread(_sync_render_image_on_contrast_bg, raw_bytes),
+                    timeout=5.0,
+                )
+        except asyncio.TimeoutError:
+            logger.warning("Preview render timed out for an item")
+        except Exception:
+            pass
+    return None
+
+
+def classify_strict_category(orig_emoji: str, tgs_meta: Dict) -> Optional[List[str]]:
+    if tgs_meta.get("is_icon_font"):
+        return None
+
+    texts = [t.strip() for t in tgs_meta.get("texts", []) if t.strip()]
+    names = " ".join(tgs_meta.get("names", [])).lower()
+
+    for t in texts:
+        if t in DIGIT_KEYCAPS:
+            return [DIGIT_KEYCAPS[t]]
+        if t == "10":
+            return ["🔟"]
+    m_num = re.search(r"\b(digit|num|number|цифра)[_\-\s]*([0-9])\b", names)
+    if m_num:
+        return [DIGIT_KEYCAPS[m_num.group(2)]]
+    if orig_emoji:
+        if orig_emoji == "🔟":
+            return ["🔟"]
+        if orig_emoji[0] in DIGIT_KEYCAPS and ("\u20e3" in orig_emoji or len(orig_emoji) == 1):
+            return [DIGIT_KEYCAPS[orig_emoji[0]]]
+
+    for t in texts:
+        if re.fullmatch(r"[A-Za-zА-Яа-яЁё]", t):
+            return LETTER_EMOJIS
+    if re.search(r"\b(letter|char|alphabet|буква)[_\-\s]*[a-zа-яё]\b", names):
+        return LETTER_EMOJIS
+    if orig_emoji in {"🔤", "🔠", "🔡", "🅰", "🅰️", "🅱", "🅱️", "🆎", "🅾", "🅾️", "🅿", "🅿️", "Ⓜ", "Ⓜ️"}:
+        if not any(len(t) >= 2 for t in texts):
+            return LETTER_EMOJIS
+
+    return None
+
+
+def _sync_build_grid_image(items: List[Tuple[int, Optional[Image.Image]]]) -> Optional[str]:
+    valid = [(idx, im) for idx, im in items if im is not None]
+    if not valid:
+        return None
+    cols = min(4, len(valid))
+    rows = math.ceil(len(valid) / cols)
+    cell_w, cell_h = 144, 164
+    canvas = Image.new("RGB", (cols * cell_w, rows * cell_h), (120, 120, 120))
+    draw = ImageDraw.Draw(canvas)
+    for pos, (idx, im) in enumerate(valid):
+        r = pos // cols
+        c = pos % cols
+        x0 = c * cell_w + 8
+        y0 = r * cell_h + 26
+        canvas.paste(im, (x0, y0))
+        draw.text((x0 + 4, r * cell_h + 5), f"#{idx}", fill=(255, 255, 255))
+    buf = io.BytesIO()
+    canvas.save(buf, format="JPEG", quality=82)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def parse_numbered_emojis(text: str) -> Dict[int, List[str]]:
+    result = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*#?(\d+)\s*[:\-\)\.]\s*(.+)$", line.strip())
+        if m:
+            idx = int(m.group(1))
+            ems = format_emoji_list(extract_emojis_from_text(m.group(2)), min_count=1, max_count=2)
+            if ems:
+                result[idx] = ems
+    return result
+
+
+async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img: Optional[str]) -> Dict[int, List[str]]:
+    if not OPENROUTER_API_KEY:
+        return {}
+    models = [
+        "google/gemma-3-27b-it:free",
+        "qwen/qwen2.5-vl-72b-instruct:free",
+        "openrouter/free",
+    ]
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": RENDER_URL,
+        "X-Title": "Podbor4ik",
+    }
+    for model in models:
+        content = [{"type": "text", "text": prompt}]
+        if b64_img:
+            content.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"},
+            })
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": content}],
+            "temperature": 0.2,
+            "max_tokens": 600,
+        }
+        try:
+            async with session.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status == 429:
+                    continue
+                if resp.status != 200:
+                    continue
+                data = await resp.json()
+                txt = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                parsed = parse_numbered_emojis(txt)
+                if parsed:
+                    return parsed
+        except Exception:
+            continue
+    return {}
+
+
+async def query_groq(session: aiohttp.ClientSession, prompt: str) -> Dict[int, List[str]]:
+    if not GROQ_API_KEY:
+        return {}
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+    for model in models:
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2,
+            "max_tokens": 600,
+        }
+        try:
+            async with session.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=12),
+            ) as resp:
+                if resp.status == 429:
+                    continue
+                if resp.status != 200:
+                    continue
+                data = await resp.json()
+                txt = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
+                parsed = parse_numbered_emojis(txt)
+                if parsed:
+                    return parsed
+        except Exception:
+            continue
+    return {}
+
+
+KEYWORD_EMOJIS = [
+    (["vpn", "shield", "security", "protect", "guard"], ["🛡", "🔒"]),
+    (["pro", "vip", "premium", "crown", "king"], ["👑", "💎"]),
+    (["404", "error", "warn", "alert", "bug"], ["⚠", "❌"]),
+    (["sold", "sale", "shop", "buy", "cart", "bag"], ["🛍", "🏷"]),
+    (["exit", "door", "out", "leave"], ["🚪", "🔙"]),
+    (["house", "home", "дом"], ["🏠", "🏡"]),
+    (["butterfly", "бабочк"], ["🦋", "🌸"]),
+    (["spider", "паук", "web"], ["🕷", "🕸"]),
+    (["camera", "photo", "камер", "фото"], ["📷", "📸"]),
+    (["wallet", "money", "cash", "dollar", "кошел", "деньг"], ["💰", "💵"]),
+    (["rocket", "ракет", "space"], ["🚀", "🔥"]),
+    (["plane", "fly", "самолет", "самолёт", "tg", "telegram"], ["✈", "📨"]),
+    (["fire", "flame", "hot", "огон"], ["🔥", "⚡"]),
+    (["heart", "love", "серд", "люб"], ["❤", "💕"]),
+    (["like", "thumb", "палец", "класс"], ["👍", "🔥"]),
+    (["check", "ok", "done", "tick", "галоч"], ["✅", "✔"]),
+    (["cross", "close", "no", "крест"], ["❌", "🚫"]),
+    (["bell", "notif", "звон", "колокол"], ["🔔", "⏰"]),
+    (["phone", "call", "трубк", "телеф"], ["📞", "📱"]),
+    (["lock", "key", "замок", "ключ"], ["🔒", "🔑"]),
+    (["star", "звезд", "звёзд"], ["⭐", "🌟"]),
+    (["sun", "солнц"], ["☀", "🌞"]),
+    (["moon", "луна", "night"], ["🌙", "🌌"]),
+    (["music", "note", "музык", "нот"], ["🎵", "🎶"]),
+    (["gift", "present", "подар"], ["🎁", "🎀"]),
+    (["trophy", "cup", "medal", "кубок", "медал"], ["🏆", "🥇"]),
+    (["eye", "look", "глаз"], ["👀", "👁"]),
+    (["lips", "kiss", "губ", "поцел"], ["👄", "💋"]),
+    (["skull", "dead", "череп"], ["💀", "☠"]),
+    (["ghost", "привид"], ["👻", "🌙"]),
+    (["cat", "kitty", "кот", "кош"], ["🐱", "😺"]),
+    (["dog", "puppy", "соб", "пес"], ["🐶", "🐕"]),
+    (["settings", "gear", "cog", "настрой"], ["⚙", "🔧"]),
+    (["search", "find", "magnif", "поиск", "лупа"], ["🔍", "🔎"]),
+    (["trash", "delete", "bin", "корзин", "удал"], ["🗑", "❌"]),
+    (["link", "chain", "url", "ссылк"], ["🔗", "🌐"]),
+    (["download", "upload", "cloud", "облак", "скач"], ["☁", "📥"]),
+    (["chat", "message", "comment", "чат", "сообщ"], ["💬", "📨"]),
+    (["user", "profile", "person", "профил", "человек"], ["👤", "🪪"]),
+]
+
+
+def smart_local_fallback(orig_emoji: str, tgs_meta: Dict, item_idx: int = 0) -> List[str]:
+    blob = (" ".join(tgs_meta.get("texts", [])) + " " + " ".join(tgs_meta.get("names", []))).lower()
+    for keys, ems in KEYWORD_EMOJIS:
+        if any(k in blob for k in keys):
+            return ems[:2]
+    norm = normalize_telegram_emoji(orig_emoji)
+    pool = DIVERSE_FALLBACK_POOLS[item_idx % len(DIVERSE_FALLBACK_POOLS)]
+    if norm and norm not in {"😊", "🤩", "😀", "🔤", "🔠", "🔡"}:
+        res = [norm] + [e for e in pool if e != norm]
+        return res[:2]
+    return pool[:2]
+
+
+async def analyze_batch(
+    session: aiohttp.ClientSession,
+    batch_items: List[Dict],
+    sem: asyncio.Semaphore,
+) -> Dict[int, List[str]]:
+    async with sem:
+        b64_grid = await asyncio.to_thread(
+            _sync_build_grid_image,
+            [(it["idx"], it["preview"]) for it in batch_items],
+        )
+        for it in batch_items:
+            it["preview"] = None
+
+        desc_lines = []
+        for it in batch_items:
+            meta = it["meta"]
+            parts = []
+            if meta.get("is_icon_font"):
+                parts.append("иконка символьного шрифта (смотри визуально на форму значка)")
+            elif meta.get("texts"):
+                parts.append(f"текст: {', '.join(meta['texts'])}")
+            if meta.get("names"):
+                parts.append(f"слои: {', '.join(meta['names'][:5])}")
+            if it["orig"]:
+                parts.append(f"исходный тег: {it['orig']}")
+            desc_lines.append(f"#{it['idx']}: " + ("; ".join(parts) if parts else "смотри на картинку #N"))
+
+        prompt = (
+            "Перед тобой пронумерованные кастомные эмодзи Telegram (#N) на сером фоне и их метаданные.\n"
+            "Для КАЖДОГО номера #N подбери 1 или 2 самых точных стандартных Unicode-эмодзи для подсказок при вводе текста в Telegram.\n"
+            "Правила:\n"
+            "- Строго 1 или 2 разных стандартных эмодзи на номер (не больше 2!).\n"
+            "- Выбирай только прямые смысловые или предметные ассоциации, по которым пользователь будет искать этот кастомный эмодзи.\n"
+            "- Не используй цифры (0️⃣-9️⃣) и буквы (🔡🔠🔤) для обычных иконок.\n"
+            "- Отвечай СТРОГО списком:\n"
+            "#1: 🔒 🛡\n"
+            "#2: 🔥\n\n"
+            "Список:\n" + "\n".join(desc_lines)
+        )
+
+        res = {}
+        try:
+            res = await asyncio.wait_for(query_openrouter(session, prompt, b64_grid), timeout=35.0)
+        except Exception:
+            res = {}
+
+        missing = [it for it in batch_items if it["idx"] not in res or len(res[it["idx"]]) < 1]
+        if missing:
+            miss_lines = [line for line in desc_lines if any(line.startswith(f"#{m['idx']}:") for m in missing)]
+            groq_prompt = (
+                "Подбери 1 или 2 самых точных стандартных Unicode-эмодзи для подсказок в Telegram к каждому пункту.\n"
+                "Формат строго: #N: 🔒 🛡\n\n" + "\n".join(miss_lines)
             )
-            text = (response.text or "").strip()
-            # Фильтрация: оставляем только валидные символы эмодзи (убираем буквы/цифры/пробелы)
-            cleaned = re.sub(r"[a-zA-Zа-яА-Я0-9\s.,!?:;\-_()\[\]{}\"']+", "", text)
-            emojis = list(cleaned)
-            # Ограничиваем строго 1-2 эмодзи
-            unique_emojis = []
-            for ch in emojis:
-                if ch not in unique_emojis and ord(ch) > 0x2000:
-                    unique_emojis.append(ch)
-                if len(unique_emojis) == 2:
-                    break
-            if unique_emojis:
-                return unique_emojis
-        except Exception as e:
-            logger.error(f"Ошибка ИИ при подборе эмодзи: {e}")
+            try:
+                groq_res = await asyncio.wait_for(query_groq(session, groq_prompt), timeout=20.0)
+                for k, v in groq_res.items():
+                    if len(v) >= 1:
+                        res[k] = v[:2]
+            except Exception:
+                pass
 
-    return [fallback_emoji] if fallback_emoji else ["😀"]
+        for it in batch_items:
+            idx = it["idx"]
+            if idx not in res or len(res[idx]) < 1:
+                res[idx] = smart_local_fallback(it["orig"], it["meta"], idx)
+            else:
+                res[idx] = res[idx][:2]
+        return res
 
 
-async def process_single_sticker(
-    bot: Bot,
-    sticker,
-    index: int
-) -> Tuple[int, Optional[InputSticker], str]:
-    """
-    Скачивает стикер, подбирает 1-2 эмодзи и формирует InputSticker.
-    """
-    async with tg_semaphore:
+async def download_file_safe(bot: Bot, file_id: str, sem: asyncio.Semaphore) -> bytes:
+    async with sem:
+        for attempt in range(3):
+            try:
+                f_info = await asyncio.wait_for(bot.get_file(file_id), timeout=10.0)
+                buf = io.BytesIO()
+                await asyncio.wait_for(bot.download_file(f_info.file_path, buf), timeout=15.0)
+                return buf.getvalue()
+            except TelegramRetryAfter as e:
+                await asyncio.sleep(e.retry_after + 0.5)
+            except Exception:
+                await asyncio.sleep(0.3 * (attempt + 1))
+        return b""
+
+
+class StatusUpdater:
+    def __init__(self, msg: Message):
+        self.msg = msg
+        self.last_text = ""
+        self.last_ts = 0.0
+
+    async def update(self, text: str, force: bool = False):
+        if text == self.last_text:
+            return
+        now = time.monotonic()
+        if not force and (now - self.last_ts) < 4.0:
+            return
         try:
-            file_info = await bot.get_file(sticker.file_id)
-            file_io = io.BytesIO()
-            await bot.download_file(file_info.file_path, destination=file_io)
-            raw_bytes = file_io.getvalue()
-        except Exception as e:
-            logger.error(f"Не удалось скачать стикер #{index}: {e}")
-            return index, None, ""
-
-    # Определяем формат
-    if sticker.is_animated:
-        fmt = "animated"
-        ext = "tgs"
-    elif sticker.is_video:
-        fmt = "video"
-        ext = "webm"
-    else:
-        fmt = "static"
-        ext = "webp"
-
-    # Рендерим превью для нейросети и подбираем 1-2 эмодзи
-    png_preview = render_sticker_to_png(raw_bytes, sticker.is_animated, sticker.is_video)
-    matched_emojis = await pick_emojis_via_ai(png_preview, sticker.emoji or "😀")
-
-    input_sticker = InputSticker(
-        sticker=BufferedInputFile(raw_bytes, filename=f"emoji_{index}.{ext}"),
-        emoji_list=matched_emojis,
-        format=fmt
-    )
-    return index, input_sticker, "".join(matched_emojis)
+            await self.msg.edit_text(text, parse_mode="Markdown")
+            self.last_text = text
+            self.last_ts = now
+        except TelegramRetryAfter as e:
+            self.last_ts = now + e.retry_after
+        except Exception:
+            pass
 
 
-@router.message(CommandStart())
+dp = Dispatcher()
+
+
+def is_allowed(user_id: int) -> bool:
+    return user_id in ALLOWED_USER_IDS
+
+
+@dp.message(CommandStart())
 async def cmd_start(message: Message):
+    if not is_allowed(message.from_user.id):
+        await message.answer("⛔️ Доступ запрещён, это частный бот.")
+        return
     await message.answer(
-        "Отправь мне любой кастомный эмодзи из нужного набора или ссылку вида `https://t.me/addemoji/...`.
-"
-        "Я мгновенно подберу к каждому элементу 1–2 стандартных эмодзи через нейросеть и выпущу клон набора без задержек.",
-        parse_mode="Markdown"
+        "Привет! Пришли ссылку на набор эмодзи или стикеров (`t.me/addemoji/...` или `t.me/addstickers/...`).\n"
+        "Я без задержек соберу клон набора и подберу по 1–2 точных стандартных эмодзи для подсказок к каждой иконке!",
+        parse_mode="Markdown",
     )
 
 
-@router.message()
-async def handle_clone_request(message: Message, bot: Bot):
-    set_name = None
-
-    # 1. Проверка, прислал ли пользователь кастомный эмодзи в тексте
-    if message.entities:
-        for ent in message.entities:
-            if ent.type == "custom_emoji" and ent.custom_emoji_id:
-                stickers = await bot.get_custom_emoji_stickers([ent.custom_emoji_id])
-                if stickers:
-                    set_name = stickers[0].set_name
-                    break
-
-    # 2. Проверка, прислал ли пользователь обычный стикер
-    if not set_name and message.sticker:
-        set_name = message.sticker.set_name
-
-    # 3. Проверка ссылки на набор (t.me/addemoji/NAME или t.me/addstickers/NAME)
-    if not set_name and message.text:
-        match = re.search(r"t\.me/(?:addemoji|addstickers)/([a-zA-Z0-9_]+)", message.text)
-        if match:
-            set_name = match.group(1)
-
-    if not set_name:
-        await message.answer("Не удалось определить набор. Пришли кастомный эмодзи из пака или ссылку на него.")
+@dp.message(F.text)
+async def handle_link(message: Message, bot: Bot):
+    user_id = message.from_user.id
+    if not is_allowed(user_id):
+        await message.answer("⛔️ Доступ запрещён, это частный бот.")
         return
 
-    status_msg = await message.answer(f"⏳ Загружаю набор `{set_name}` и запускаю параллельный подбор эмодзи...", parse_mode="Markdown")
+    text = (message.text or "").strip()
+    m = re.search(r"t\.me/(addemoji|addstickers)/([A-Za-z0-9_]+)", text)
+    if not m:
+        await message.answer(
+            "Пришли ссылку вида `https://t.me/addemoji/...` или `https://t.me/addstickers/...`",
+            parse_mode="Markdown",
+        )
+        return
+
+    if user_id in ACTIVE_USERS:
+        await message.answer("⏳ Предыдущий набор ещё собирается. Дождись завершения.")
+        return
+
+    ACTIVE_USERS.add(user_id)
+    try:
+        await process_sticker_pack(message, bot, m.group(1), m.group(2))
+    finally:
+        ACTIVE_USERS.discard(user_id)
+        gc.collect()
+
+
+async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_name: str):
+    raw_status = await message.answer("⏳ Получаю информацию о наборе...")
+    status = StatusUpdater(raw_status)
 
     try:
-        sticker_set = await bot.get_sticker_set(set_name)
+        sticker_set = await asyncio.wait_for(bot.get_sticker_set(pack_name), timeout=15.0)
     except Exception as e:
-        await status_msg.edit_text(f"❌ Ошибка получения набора: {e}")
+        await status.update(f"❌ Не удалось получить набор: `{e}`", force=True)
         return
 
     stickers = sticker_set.stickers
+    if not stickers:
+        await status.update("❌ В наборе нет элементов.", force=True)
+        return
+
     total = len(stickers)
-    if total == 0:
-        await status_msg.edit_text("❌ Набор пуст.")
-        return
+    me = await bot.get_me()
+    bot_username = me.username
 
-    # Параллельная обработка всех стикеров (скачивание + ИИ-подбор 1-2 эмодзи)
-    tasks = [process_single_sticker(bot, st, idx) for idx, st in enumerate(stickers)]
-    results = await asyncio.gather(*tasks)
+    await status.update(f"📥 Загружаю и анализирую превью ({total} шт.)...", force=True)
 
-    # Сортируем по исходному порядку
-    results.sort(key=lambda x: x[0])
-    prepared_stickers: List[InputSticker] = [r[1] for r in results if r[1] is not None]
+    dl_sem = asyncio.Semaphore(10)
+    done_count = 0
 
-    if not prepared_stickers:
-        await status_msg.edit_text("❌ Не удалось обработать ни один элемент набора.")
-        return
+    async def prepare_item(idx: int, st) -> Dict:
+        nonlocal done_count
+        raw_bytes = b""
+        thumb_bytes = b""
 
-    bot_info = await bot.get_me()
-    new_set_name = f"clone_{os.urandom(4).hex()}_by_{bot_info.username}"
-    new_title = f"{sticker_set.title} (Smart Clone)"
-    sticker_type = sticker_set.sticker_type  # "custom_emoji" или "regular"
+        if st.is_animated:
+            raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
+        elif st.thumbnail:
+            thumb_bytes = await download_file_safe(bot, st.thumbnail.file_id, dl_sem)
+        else:
+            raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
 
-    await status_msg.edit_text(f"⚡ Нейросеть подобрала эмодзи для {len(prepared_stickers)}/{total} элементов. Создаю набор...")
-
-    # Создание нового набора (первые стикеры передаются сразу при создании)
-    # Telegram API позволяет передать до 50 стикеров сразу в create_new_sticker_set
-    first_batch = prepared_stickers[:50]
-    remaining = prepared_stickers[50:]
-
-    try:
-        await bot.create_new_sticker_set(
-            user_id=message.from_user.id,
-            name=new_set_name,
-            title=new_title,
-            stickers=first_batch,
-            sticker_type=sticker_type
+        tgs_meta = (
+            await asyncio.to_thread(parse_tgs_metadata, raw_bytes)
+            if st.is_animated and raw_bytes
+            else {"texts": [], "fonts": [], "names": [], "is_icon_font": False, "is_tgs": False}
         )
-    except TelegramRetryAfter as e:
-        await asyncio.sleep(e.retry_after)
-        await bot.create_new_sticker_set(
-            user_id=message.from_user.id,
-            name=new_set_name,
-            title=new_title,
-            stickers=first_batch,
-            sticker_type=sticker_type
-        )
-    except TelegramBadRequest as e:
-        await status_msg.edit_text(f"❌ Ошибка Telegram при создании пака: {e.message}")
-        return
 
-    # Если в наборе больше 50 элементов — добавляем остальные без искусственных пауз
-    for st in remaining:
-        while True:
-            try:
-                await bot.add_sticker_to_set(
+        strict = classify_strict_category(st.emoji or "", tgs_meta)
+        preview_img = None
+        if strict is None:
+            preview_img = await render_preview_async(raw_bytes, thumb_bytes, st.is_animated, st.is_video)
+            if preview_img is None and st.thumbnail and not thumb_bytes:
+                tb = await download_file_safe(bot, st.thumbnail.file_id, dl_sem)
+                if tb:
+                    preview_img = await render_preview_async(b"", tb, False, False)
+
+        if not st.is_animated:
+            raw_bytes = b""
+
+        done_count += 1
+        if done_count % 20 == 0 or done_count == total:
+            await status.update(f"📥 Подготовлено: **{done_count} / {total}**...")
+
+        return {
+            "idx": idx,
+            "sticker": st,
+            "raw_bytes": raw_bytes,
+            "orig": st.emoji or "",
+            "meta": tgs_meta,
+            "preview": preview_img,
+            "strict": strict,
+        }
+
+    tasks = [prepare_item(i, st) for i, st in enumerate(stickers, start=1)]
+    items_data = await asyncio.gather(*tasks)
+
+    assigned: Dict[int, List[str]] = {}
+    need_ai: List[Dict] = []
+
+    for item in items_data:
+        if item["strict"]:
+            assigned[item["idx"]] = item["strict"][:2]
+        else:
+            need_ai.append(item)
+
+    if need_ai:
+        await status.update(
+            f"🧠 Нейросеть подбирает подсказки для {len(need_ai)} из {total} иконок...",
+            force=True,
+        )
+        ai_sem = asyncio.Semaphore(4)
+        batch_size = 16
+        batches = [need_ai[start:start + batch_size] for start in range(0, len(need_ai), batch_size)]
+
+        async with aiohttp.ClientSession() as session:
+            ai_tasks = [analyze_batch(session, b, ai_sem) for b in batches]
+            results = await asyncio.gather(*ai_tasks)
+            for r in results:
+                assigned.update(r)
+
+    for it in items_data:
+        it["preview"] = None
+    gc.collect()
+
+    await status.update(f"📦 Выпускаю клон набора ({total} шт.)...", force=True)
+
+    suffix = f"_by_{bot_username}"
+    clean_base = re.sub(r"_by_[A-Za-z0-9_]+$", "", pack_name)
+    ts_tag = str(int(time.time()))[-5:]
+    max_base_len = 64 - len(suffix) - len(ts_tag) - 2
+    new_short_name = f"{clean_base[:max_base_len]}_{ts_tag}{suffix}"
+    new_title = sticker_set.title
+
+    sticker_type = (
+        "custom_emoji"
+        if (pack_kind == "addemoji" or sticker_set.sticker_type == "custom_emoji")
+        else "regular"
+    )
+
+    def make_input_sticker(it: Dict) -> InputSticker:
+        st = it["sticker"]
+        if st.is_animated:
+            fmt = "animated"
+            ext = "tgs"
+        elif st.is_video:
+            fmt = "video"
+            ext = "webm"
+        else:
+            fmt = "static"
+            ext = "webp"
+
+        emojis = assigned.get(it["idx"], random.choice(DIVERSE_FALLBACK_POOLS))[:2]
+        sticker_source = (
+            BufferedInputFile(it["raw_bytes"], filename=f"item_{it['idx']}.{ext}")
+            if it["raw_bytes"]
+            else st.file_id
+        )
+        return InputSticker(
+            sticker=sticker_source,
+            format=fmt,
+            emoji_list=emojis,
+        )
+
+    first_batch = [make_input_sticker(it) for it in items_data[:50]]
+    for attempt in range(4):
+        try:
+            await asyncio.wait_for(
+                bot.create_new_sticker_set(
                     user_id=message.from_user.id,
-                    name=new_set_name,
-                    sticker=st
-                )
-                break
-            except TelegramRetryAfter as e:
-                # Спим только если сам Telegram вернул FloodWait
-                await asyncio.sleep(e.retry_after)
-            except Exception as e:
-                logger.error(f"Ошибка добавления стикера в пак: {e}")
-                break
+                    name=new_short_name,
+                    title=new_title,
+                    stickers=first_batch,
+                    sticker_type=sticker_type,
+                ),
+                timeout=45.0,
+            )
+            break
+        except TelegramRetryAfter as e:
+            await status.update(f"⏳ Лимит Telegram ({e.retry_after} сек.), продолжаю...", force=True)
+            await asyncio.sleep(e.retry_after + 0.5)
+        except Exception as e:
+            if attempt == 3:
+                await status.update(f"❌ Не удалось создать набор: `{e}`", force=True)
+                return
+            await asyncio.sleep(1.0)
+
+    for it in items_data[:50]:
+        it["raw_bytes"] = b""
+
+    if total > 50:
+        for idx in range(50, total):
+            inp = make_input_sticker(items_data[idx])
+            added = False
+            for attempt in range(5):
+                try:
+                    await asyncio.wait_for(
+                        bot.add_sticker_to_set(
+                            user_id=message.from_user.id,
+                            name=new_short_name,
+                            sticker=inp,
+                        ),
+                        timeout=25.0,
+                    )
+                    added = True
+                    break
+                except TelegramRetryAfter as e:
+                    wait_sec = e.retry_after + 0.5
+                    await status.update(
+                        f"📦 Добавлено {idx}/{total}. Лимит Telegram: {int(wait_sec)} сек...",
+                        force=True,
+                    )
+                    await asyncio.sleep(wait_sec)
+                except TelegramBadRequest as e:
+                    logger.warning(f"Skip item #{idx + 1} due to BadRequest: {e}")
+                    break
+                except Exception:
+                    await asyncio.sleep(0.5 * (attempt + 1))
+
+            items_data[idx]["raw_bytes"] = b""
+            if added and ((idx + 1) % 20 == 0 or (idx + 1) == total):
+                await status.update(f"📦 Добавлено в набор: **{idx + 1} / {total}**...")
 
     link_prefix = "addemoji" if sticker_type == "custom_emoji" else "addstickers"
-    await status_msg.edit_text(
-        f"✅ **Готово без задержек!**
-
-"
-        f"📦 Элементов: **{len(prepared_stickers)}**
-"
-        f"🔗 Ссылка на клон: https://t.me/{link_prefix}/{new_set_name}",
-        parse_mode="Markdown"
+    final_url = f"https://t.me/{link_prefix}/{new_short_name}"
+    await status.update(
+        f"✅ Готово! Набор **«{new_title}»** ({total} шт.) собран:\n{final_url}",
+        force=True,
     )
 
 
+async def handle_health(request):
+    return web.Response(text="Podbor4ik is running!")
+
+
+async def self_ping_loop():
+    await asyncio.sleep(30)
+    async with aiohttp.ClientSession() as session:
+        while True:
+            try:
+                async with session.get(RENDER_URL, timeout=aiohttp.ClientTimeout(total=10)):
+                    pass
+            except Exception:
+                pass
+            await asyncio.sleep(600)
+
+
 async def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN is not set")
+
+    app = web.Application()
+    app.router.add_get("/", handle_health)
+    app.router.add_get("/health", handle_health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 10000))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
     bot = Bot(token=BOT_TOKEN)
-    dp = Dispatcher()
-    dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=True)
+    asyncio.create_task(self_ping_loop())
+    logger.info("Podbor4ik started successfully!")
     await dp.start_polling(bot)
 
 
