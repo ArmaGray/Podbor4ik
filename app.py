@@ -45,6 +45,7 @@ logger = logging.getLogger("podbor4ik")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 RENDER_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://podbor4ik.onrender.com").strip()
 
 ALLOWED_USER_IDS = {473133388, 6829293240}
@@ -236,7 +237,7 @@ def _sync_render_image_on_contrast_bg(img_bytes: bytes) -> Optional[Image.Image]
         with Image.open(io.BytesIO(img_bytes)) as im:
             im.seek(0)
             rgba = im.convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
-            bg = Image.new("RGBA", (128, 128), (145, 145, 145, 255))
+            bg = Image.new("RGBA", (128, 128), (165, 165, 165, 255))
             bg.alpha_composite(rgba)
             return bg.convert("RGB")
     except Exception:
@@ -274,7 +275,7 @@ def _sync_render_webm_frame(raw_bytes: bytes) -> Optional[Image.Image]:
             if not frames:
                 return None
             chosen = frames[len(frames) // 2].to_image().convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
-            bg = Image.new("RGBA", (128, 128), (145, 145, 145, 255))
+            bg = Image.new("RGBA", (128, 128), (165, 165, 165, 255))
             bg.alpha_composite(chosen)
             return bg.convert("RGB")
     except Exception:
@@ -358,25 +359,25 @@ def _sync_build_grid_image(items: List[Tuple[int, Optional[Image.Image]]]) -> Op
         return None
     cols = min(4, len(valid))
     rows = math.ceil(len(valid) / cols)
-    cell_w, cell_h = 144, 164
-    canvas = Image.new("RGB", (cols * cell_w, rows * cell_h), (120, 120, 120))
+    cell_w, cell_h = 152, 172
+    canvas = Image.new("RGB", (cols * cell_w, rows * cell_h), (140, 140, 140))
     draw = ImageDraw.Draw(canvas)
     for pos, (idx, im) in enumerate(valid):
         r = pos // cols
         c = pos % cols
-        x0 = c * cell_w + 8
-        y0 = r * cell_h + 26
+        x0 = c * cell_w + 12
+        y0 = r * cell_h + 30
         canvas.paste(im, (x0, y0))
-        draw.text((x0 + 4, r * cell_h + 5), f"#{idx}", fill=(255, 255, 255))
+        draw.text((x0 + 4, r * cell_h + 8), f"#{idx}", fill=(255, 255, 255))
     buf = io.BytesIO()
-    canvas.save(buf, format="JPEG", quality=80)
+    canvas.save(buf, format="JPEG", quality=85)
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def parse_numbered_emojis(text: str) -> Dict[int, List[str]]:
     result = {}
     for line in text.splitlines():
-        m = re.match(r"^\s*#?(\d+)\s*[:\-\)\.]\s*(.+)$", line.strip())
+        m = re.match(r"^\s*[*\-•]?\s*#?(\d+)\s*[:\-\)\.\|]\s*(.+)$", line.strip())
         if m:
             idx = int(m.group(1))
             ems = format_emoji_list(extract_emojis_from_text(m.group(2)), min_count=1, max_count=2)
@@ -385,12 +386,54 @@ def parse_numbered_emojis(text: str) -> Dict[int, List[str]]:
     return result
 
 
+async def query_gemini_direct(session: aiohttp.ClientSession, prompt: str, b64_img: Optional[str]) -> Dict[int, List[str]]:
+    if not GEMINI_API_KEY:
+        return {}
+    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    for model in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+        parts = [{"text": prompt}]
+        if b64_img:
+            parts.append({
+                "inline_data": {
+                    "mime_type": "image/jpeg",
+                    "data": b64_img,
+                }
+            })
+        payload = {
+            "contents": [{"parts": parts}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 700},
+        }
+        try:
+            async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=22)) as resp:
+                if resp.status != 200:
+                    err_body = await resp.text()
+                    logger.warning(f"Gemini {model} HTTP {resp.status}: {err_body[:160]}")
+                    continue
+                data = await resp.json()
+                candidates = data.get("candidates", [])
+                if not candidates:
+                    continue
+                txt = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                parsed = parse_numbered_emojis(txt)
+                if parsed:
+                    logger.info(f"Gemini {model} matched {len(parsed)} items")
+                    return parsed
+        except Exception as e:
+            logger.warning(f"Gemini {model} error: {e}")
+    return {}
+
+
 async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img: Optional[str]) -> Dict[int, List[str]]:
     if not OPENROUTER_API_KEY:
         return {}
-    models = [
+    vision_models = [
         "google/gemma-3-27b-it:free",
+        "google/gemma-3-12b-it:free",
+        "meta-llama/llama-3.2-11b-vision-instruct:free",
+        "qwen/qwen-2.5-vl-7b-instruct:free",
         "qwen/qwen2.5-vl-72b-instruct:free",
+        "mistralai/mistral-small-3.1-24b-instruct:free",
         "openrouter/free",
     ]
     headers = {
@@ -399,7 +442,7 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
         "HTTP-Referer": RENDER_URL,
         "X-Title": "Podbor4ik",
     }
-    for model in models:
+    for model in vision_models:
         content = [{"type": "text", "text": prompt}]
         if b64_img:
             content.append({
@@ -410,28 +453,81 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
             "model": model,
             "messages": [{"role": "user", "content": content}],
             "temperature": 0.2,
-            "max_tokens": 600,
+            "max_tokens": 700,
         }
         try:
             async with session.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers=headers,
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=15),
+                timeout=aiohttp.ClientTimeout(total=22),
             ) as resp:
                 if resp.status != 200:
+                    err_txt = await resp.text()
+                    logger.warning(f"OpenRouter {model} HTTP {resp.status}: {err_txt[:150]}")
                     continue
                 data = await resp.json()
                 txt = data.get("choices", [{}])[0].get("message", {}).get("content", "")
                 parsed = parse_numbered_emojis(txt)
                 if parsed:
+                    logger.info(f"OpenRouter {model} matched {len(parsed)} items")
                     return parsed
-        except Exception:
+                else:
+                    logger.warning(f"OpenRouter {model} unparsed reply: {txt[:120]}")
+        except Exception as e:
+            logger.warning(f"OpenRouter {model} exception: {e}")
             continue
     return {}
 
 
-async def query_groq(session: aiohttp.ClientSession, prompt: str) -> Dict[int, List[str]]:
+async def query_groq_vision(session: aiohttp.ClientSession, prompt: str, b64_img: Optional[str]) -> Dict[int, List[str]]:
+    if not GROQ_API_KEY or not b64_img:
+        return {}
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    models = [
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+    ]
+    for model in models:
+        payload = {
+            "model": model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}},
+                ],
+            }],
+            "temperature": 0.2,
+            "max_tokens": 700,
+        }
+        try:
+            async with session.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as resp:
+                if resp.status != 200:
+                    err_txt = await resp.text()
+                    logger.warning(f"Groq Vision {model} HTTP {resp.status}: {err_txt[:150]}")
+                    continue
+                data = await resp.json()
+                txt = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                parsed = parse_numbered_emojis(txt)
+                if parsed:
+                    logger.info(f"Groq Vision {model} matched {len(parsed)} items")
+                    return parsed
+        except Exception as e:
+            logger.warning(f"Groq Vision {model} exception: {e}")
+            continue
+    return {}
+
+
+async def query_groq_text(session: aiohttp.ClientSession, prompt: str) -> Dict[int, List[str]]:
     if not GROQ_API_KEY:
         return {}
     headers = {
@@ -451,7 +547,7 @@ async def query_groq(session: aiohttp.ClientSession, prompt: str) -> Dict[int, L
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers=headers,
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=12),
+                timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 if resp.status != 200:
                     continue
@@ -460,6 +556,7 @@ async def query_groq(session: aiohttp.ClientSession, prompt: str) -> Dict[int, L
                 txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
                 parsed = parse_numbered_emojis(txt)
                 if parsed:
+                    logger.info(f"Groq Text {model} matched {len(parsed)} items")
                     return parsed
         except Exception:
             continue
@@ -515,10 +612,9 @@ def smart_local_fallback(orig_emoji: str, tgs_meta: Dict, item_idx: int = 0) -> 
         if any(k in blob for k in keys):
             return ems[:2]
     norm = normalize_telegram_emoji(orig_emoji)
+    if norm and norm not in {"🔤", "🔠", "🔡"}:
+        return [norm]
     pool = DIVERSE_FALLBACK_POOLS[item_idx % len(DIVERSE_FALLBACK_POOLS)]
-    if norm and norm not in {"😊", "🤩", "😀", "🔤", "🔠", "🔡"}:
-        res = [norm] + [e for e in pool if e != norm]
-        return res[:2]
     return pool[:2]
 
 
@@ -526,6 +622,7 @@ async def analyze_batch(
     session: aiohttp.ClientSession,
     batch_items: List[Dict],
     sem: asyncio.Semaphore,
+    stats: Dict[str, int],
 ) -> Dict[int, List[str]]:
     async with sem:
         b64_grid = await asyncio.to_thread(
@@ -540,53 +637,58 @@ async def analyze_batch(
             meta = it["meta"]
             parts = []
             if meta.get("is_icon_font"):
-                parts.append("иконка символьного шрифта (смотри визуально на форму значка)")
+                parts.append("иконка символьного шрифта (смотри на форму значка)")
             elif meta.get("texts"):
                 parts.append("текст: " + ", ".join(meta["texts"]))
             if meta.get("names"):
                 parts.append("слои: " + ", ".join(meta["names"][:5]))
             if it["orig"]:
-                parts.append("исходный тег: " + str(it["orig"]))
-            desc_lines.append("#" + str(it["idx"]) + ": " + ("; ".join(parts) if parts else "смотри на картинку #N"))
+                parts.append("исходный тег автора: " + str(it["orig"]))
+            desc_lines.append("#" + str(it["idx"]) + ": " + ("; ".join(parts) if parts else "смотри внимательно на картинку #N"))
 
-        prompt = (
-            "Перед тобой пронумерованные кастомные эмодзи Telegram (#N) на сером фоне и их метаданные.\n"
-            "Для КАЖДОГО номера #N подбери 1 или 2 самых точных стандартных Unicode-эмодзи для подсказок при вводе текста в Telegram.\n"
+        vision_prompt = (
+            "На изображении пронумерованные стикеры/эмодзи Telegram (#N) на сером фоне.\n"
+            "Внимательно посмотри на КАЖДУЮ картинку #N (что изображено: персонаж, эмоция, предмет, действие, сердце, кружка, снеговик, звезда и т.д.) и подбери 1 или 2 самых точных стандартных Unicode-эмодзи по смыслу изображения!\n"
             "Правила:\n"
-            "- Строго 1 или 2 разных стандартных эмодзи на номер (не больше 2!).\n"
-            "- Выбирай только прямые смысловые или предметные ассоциации, по которым пользователь будет искать этот кастомный эмодзи.\n"
-            "- Не используй цифры (0️⃣-9️⃣) и буквы (🔡🔠🔤) для обычных иконок.\n"
-            "- Отвечай СТРОГО списком:\n"
-            "#1: 🔒 🛡\n"
-            "#2: 🔥\n\n"
-            "Список:\n" + "\n".join(desc_lines)
+            "- Строго 1 или 2 разных стандартных Unicode-эмодзи на каждый номер #N.\n"
+            "- Подбирай именно по тому, что нарисовано на картинке #N (например: сердце -> ❤️, снеговик -> ⛄, кружка чая -> ☕, звезда -> ⭐, смеётся -> 😂, злится -> 😡, плачет -> 😭, влюблён -> 😍, спит -> 😴).\n"
+            "- Отвечай СТРОГО в формате списка без лишнего текста:\n"
+            "#1: 😂 🤣\n"
+            "#2: ❤️\n\n"
+            "Элементы:\n" + "\n".join(desc_lines)
         )
 
-        res = {}
-        try:
-            res = await asyncio.wait_for(query_openrouter(session, prompt, b64_grid), timeout=30.0)
-        except Exception:
-            res = {}
+        res: Dict[int, List[str]] = {}
+
+        if b64_grid:
+            if not res and GEMINI_API_KEY:
+                res = await query_gemini_direct(session, vision_prompt, b64_grid)
+            if not res and GROQ_API_KEY:
+                res = await query_groq_vision(session, vision_prompt, b64_grid)
+            if not res and OPENROUTER_API_KEY:
+                res = await query_openrouter(session, vision_prompt, b64_grid)
+
+        if res:
+            stats["ai_vision"] += len(res)
 
         missing = [it for it in batch_items if it["idx"] not in res or len(res[it["idx"]]) < 1]
         if missing:
             miss_lines = [line for line in desc_lines if any(line.startswith("#" + str(m["idx"]) + ":") for m in missing)]
             groq_prompt = (
-                "Подбери 1 или 2 самых точных стандартных Unicode-эмодзи для подсказок в Telegram к каждому пункту.\n"
-                "Формат строго: #N: 🔒 🛡\n\n" + "\n".join(miss_lines)
+                "Подбери 1 или 2 самых точных стандартных Unicode-эмодзи по смыслу каждого пункта.\n"
+                "Формат строго: #N: 😂 ❤️\n\n" + "\n".join(miss_lines)
             )
-            try:
-                groq_res = await asyncio.wait_for(query_groq(session, groq_prompt), timeout=18.0)
-                for k, v in groq_res.items():
-                    if len(v) >= 1:
-                        res[k] = v[:2]
-            except Exception:
-                pass
+            groq_res = await query_groq_text(session, groq_prompt)
+            for k, v in groq_res.items():
+                if len(v) >= 1:
+                    res[k] = v[:2]
+                    stats["ai_text"] += 1
 
         for it in batch_items:
             idx = it["idx"]
             if idx not in res or len(res[idx]) < 1:
                 res[idx] = smart_local_fallback(it["orig"], it["meta"], idx)
+                stats["fallback"] += 1
             else:
                 res[idx] = res[idx][:2]
         return res
@@ -711,7 +813,7 @@ async def cmd_start(message: Message):
         return
     await message.answer(
         "Привет! Пришли ссылку на набор эмодзи или стикеров (`t.me/addemoji/...` или `t.me/addstickers/...`).\n"
-        "Я соберу клон набора и подберу по 1–2 точных стандартных эмодзи для подсказок к каждой иконке!\n"
+        "Я соберу клон набора и подберу по 1–2 точных стандартных эмодзи по смыслу каждой картинки!\n"
         "Для отмены текущей сборки: /stop",
         parse_mode="Markdown",
     )
@@ -817,7 +919,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
     me = await bot.get_me()
     bot_username = me.username
 
-    await status.update(f"📥 Загружаю и анализирую превью ({total} шт.)...", force=True)
+    await status.update(f"📥 Загружаю и рендерю превью ({total} шт.)...", force=True)
 
     dl_sem = asyncio.Semaphore(6)
     done_count = 0
@@ -827,11 +929,15 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
         raw_bytes = b""
         thumb_bytes = b""
 
-        if st.is_animated:
-            raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
-        elif st.thumbnail:
+        if st.thumbnail:
             thumb_bytes = await download_file_safe(bot, st.thumbnail.file_id, dl_sem)
-        else:
+
+        if st.is_animated and not thumb_bytes:
+            raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
+        elif not thumb_bytes:
+            raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
+
+        if st.is_animated and not raw_bytes:
             raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
 
         tgs_meta = (
@@ -844,14 +950,14 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
         preview_img = None
         if strict is None:
             preview_img = await render_preview_async(raw_bytes, thumb_bytes, st.is_animated, st.is_video)
-            if preview_img is None and st.thumbnail and not thumb_bytes:
-                tb = await download_file_safe(bot, st.thumbnail.file_id, dl_sem)
-                if tb:
-                    preview_img = await render_preview_async(b"", tb, False, False)
+            if preview_img is None and not raw_bytes:
+                raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
+                if raw_bytes:
+                    preview_img = await render_preview_async(raw_bytes, b"", st.is_animated, st.is_video)
 
         done_count += 1
         if done_count % 15 == 0 or done_count == total:
-            await status.update(f"📥 Подготовлено: **{done_count} / {total}**...")
+            await status.update(f"📥 Подготовлено превью: **{done_count} / {total}**...")
 
         return {
             "idx": idx,
@@ -884,17 +990,19 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
         else:
             need_ai.append(item)
 
+    ai_stats = {"ai_vision": 0, "ai_text": 0, "fallback": 0}
     if need_ai:
+        rendered_ok = sum(1 for x in need_ai if x["preview"] is not None)
         await status.update(
-            f"🧠 Нейросеть подбирает подсказки для {len(need_ai)} из {total} иконок...",
+            f"🧠 Нейросеть анализирует картинки ({rendered_ok}/{len(need_ai)} превью)...",
             force=True,
         )
-        ai_sem = asyncio.Semaphore(3)
-        batch_size = 16
+        ai_sem = asyncio.Semaphore(2)
+        batch_size = 12
         batches = [need_ai[start:start + batch_size] for start in range(0, len(need_ai), batch_size)]
 
         async with aiohttp.ClientSession() as session:
-            ai_tasks = [analyze_batch(session, b, ai_sem) for b in batches]
+            ai_tasks = [analyze_batch(session, b, ai_sem, ai_stats) for b in batches]
             results = await asyncio.gather(*ai_tasks)
             for r in results:
                 assigned.update(r)
@@ -903,7 +1011,11 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
         it["preview"] = None
     gc.collect()
 
-    await status.update(f"📦 Выпускаю клон набора ({total} шт.)...", force=True)
+    await status.update(
+        f"📦 Выпускаю клон набора ({total} шт.)...\n"
+        f"_(Распознано по картинкам: {ai_stats['ai_vision']}, резерв: {ai_stats['fallback']})_",
+        force=True,
+    )
 
     suffix = f"_by_{bot_username}"
     clean_base = re.sub(r"_by_[A-Za-z0-9_]+$", "", pack_name)
