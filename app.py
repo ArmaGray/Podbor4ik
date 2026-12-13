@@ -407,8 +407,6 @@ async def query_gemini_direct(session: aiohttp.ClientSession, prompt: str, b64_i
         try:
             async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=22)) as resp:
                 if resp.status != 200:
-                    err_body = await resp.text()
-                    logger.warning(f"Gemini {model} HTTP {resp.status}: {err_body[:160]}")
                     continue
                 data = await resp.json()
                 candidates = data.get("candidates", [])
@@ -417,10 +415,9 @@ async def query_gemini_direct(session: aiohttp.ClientSession, prompt: str, b64_i
                 txt = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
                 parsed = parse_numbered_emojis(txt)
                 if parsed:
-                    logger.info(f"Gemini {model} matched {len(parsed)} items")
                     return parsed
-        except Exception as e:
-            logger.warning(f"Gemini {model} error: {e}")
+        except Exception:
+            pass
     return {}
 
 
@@ -460,22 +457,16 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers=headers,
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=22),
+                timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
                 if resp.status != 200:
-                    err_txt = await resp.text()
-                    logger.warning(f"OpenRouter {model} HTTP {resp.status}: {err_txt[:150]}")
                     continue
                 data = await resp.json()
                 txt = data.get("choices", [{}])[0].get("message", {}).get("content", "")
                 parsed = parse_numbered_emojis(txt)
                 if parsed:
-                    logger.info(f"OpenRouter {model} matched {len(parsed)} items")
                     return parsed
-                else:
-                    logger.warning(f"OpenRouter {model} unparsed reply: {txt[:120]}")
-        except Exception as e:
-            logger.warning(f"OpenRouter {model} exception: {e}")
+        except Exception:
             continue
     return {}
 
@@ -512,17 +503,13 @@ async def query_groq_vision(session: aiohttp.ClientSession, prompt: str, b64_img
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
                 if resp.status != 200:
-                    err_txt = await resp.text()
-                    logger.warning(f"Groq Vision {model} HTTP {resp.status}: {err_txt[:150]}")
                     continue
                 data = await resp.json()
                 txt = data.get("choices", [{}])[0].get("message", {}).get("content", "")
                 parsed = parse_numbered_emojis(txt)
                 if parsed:
-                    logger.info(f"Groq Vision {model} matched {len(parsed)} items")
                     return parsed
-        except Exception as e:
-            logger.warning(f"Groq Vision {model} exception: {e}")
+        except Exception:
             continue
     return {}
 
@@ -556,7 +543,6 @@ async def query_groq_text(session: aiohttp.ClientSession, prompt: str) -> Dict[i
                 txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
                 parsed = parse_numbered_emojis(txt)
                 if parsed:
-                    logger.info(f"Groq Text {model} matched {len(parsed)} items")
                     return parsed
         except Exception:
             continue
@@ -643,19 +629,19 @@ async def analyze_batch(
             if meta.get("names"):
                 parts.append("слои: " + ", ".join(meta["names"][:5]))
             if it["orig"]:
-                parts.append("исходный тег автора: " + str(it["orig"]))
-            desc_lines.append("#" + str(it["idx"]) + ": " + ("; ".join(parts) if parts else "смотри внимательно на картинку #N"))
+                parts.append("исходный тег: " + str(it["orig"]))
+            desc_lines.append("#" + str(it["idx"]) + ": " + ("; ".join(parts) if parts else "смотри на картинку #N"))
 
         vision_prompt = (
             "На изображении пронумерованные стикеры/эмодзи Telegram (#N) на сером фоне.\n"
-            "Внимательно посмотри на КАЖДУЮ картинку #N (что изображено: персонаж, эмоция, предмет, действие, сердце, кружка, снеговик, звезда и т.д.) и подбери 1 или 2 самых точных стандартных Unicode-эмодзи по смыслу изображения!\n"
+            "Для КАЖДОГО номера #N посмотри на картинку и подбери 1 или 2 самых точных стандартных Unicode-эмодзи по смыслу изображения.\n"
             "Правила:\n"
-            "- Строго 1 или 2 разных стандартных Unicode-эмодзи на каждый номер #N.\n"
-            "- Подбирай именно по тому, что нарисовано на картинке #N (например: сердце -> ❤️, снеговик -> ⛄, кружка чая -> ☕, звезда -> ⭐, смеётся -> 😂, злится -> 😡, плачет -> 😭, влюблён -> 😍, спит -> 😴).\n"
-            "- Отвечай СТРОГО в формате списка без лишнего текста:\n"
+            "- Строго 1 или 2 разных стандартных Unicode-эмодзи на номер.\n"
+            "- Подбирай по смыслу нарисованного (например: сердце -> ❤️, снеговик -> ⛄, кружка -> ☕, звезда -> ⭐, смех -> 😂, злость -> 😡, слёзы -> 😭).\n"
+            "- Отвечай СТРОГО списком без пояснений:\n"
             "#1: 😂 🤣\n"
             "#2: ❤️\n\n"
-            "Элементы:\n" + "\n".join(desc_lines)
+            "Список:\n" + "\n".join(desc_lines)
         )
 
         res: Dict[int, List[str]] = {}
@@ -743,7 +729,7 @@ async def sleep_with_countdown(status: StatusUpdater, total_sec: int, stage_text
     while remaining > 0:
         await status.update(
             f"⏳ Пауза из-за лимита Telegram: осталось **{remaining} сек.** ({stage_text}).\n"
-            f"Ничего не отправляй, я жду таймер... (отмена: /stop)",
+            f"Жду таймер... (отмена: /stop)",
             force=True,
         )
         step = min(15, remaining)
@@ -767,16 +753,13 @@ async def call_telegram_smart(
         except TelegramRetryAfter as e:
             flood_count += 1
             raw_wait = int(e.retry_after)
-            logger.warning(f"FloodWait #{flood_count} ({raw_wait}s) on '{stage_text}'")
             if flood_count > max_flood_waits:
                 raise FloodAbort(raw_wait, stage_text)
-            wait_sec = raw_wait + 20
-            await sleep_with_countdown(status, wait_sec, stage_text)
+            await sleep_with_countdown(status, raw_wait + 20, stage_text)
         except TelegramBadRequest:
             raise
         except asyncio.TimeoutError:
             net_attempt += 1
-            logger.warning(f"Timeout on '{stage_text}', attempt {net_attempt}/{max_network_attempts}")
             if net_attempt >= max_network_attempts:
                 raise
             await asyncio.sleep(2.5)
@@ -786,14 +769,11 @@ async def call_telegram_smart(
             if m:
                 flood_count += 1
                 raw_wait = int(m.group(1))
-                logger.warning(f"Flood control #{flood_count} ({raw_wait}s) on '{stage_text}'")
                 if flood_count > max_flood_waits:
                     raise FloodAbort(raw_wait, stage_text)
-                wait_sec = raw_wait + 20
-                await sleep_with_countdown(status, wait_sec, stage_text)
+                await sleep_with_countdown(status, raw_wait + 20, stage_text)
                 continue
             net_attempt += 1
-            logger.warning(f"Error '{err_str}' on '{stage_text}', attempt {net_attempt}/{max_network_attempts}")
             if net_attempt >= max_network_attempts:
                 raise
             await asyncio.sleep(2.5)
@@ -812,9 +792,9 @@ async def cmd_start(message: Message):
         await message.answer("⛔️ Доступ запрещён, это частный бот.")
         return
     await message.answer(
-        "Привет! Пришли ссылку на набор эмодзи или стикеров (`t.me/addemoji/...` или `t.me/addstickers/...`).\n"
-        "Я соберу клон набора и подберу по 1–2 точных стандартных эмодзи по смыслу каждой картинки!\n"
-        "Для отмены текущей сборки: /stop",
+        "Привет! Пришли ссылку на набор (`t.me/addemoji/...` или `t.me/addstickers/...`).\n"
+        "Соберу клон набора и подберу по 1–2 точных стандартных эмодзи по смыслу каждой картинки!\n"
+        "Отмена текущей сборки: /stop",
         parse_mode="Markdown",
     )
 
@@ -853,8 +833,7 @@ async def handle_link(message: Message, bot: Bot):
     if now < cd_until:
         left = int(cd_until - now)
         await message.answer(
-            f"⛔️ Telegram ещё держит охлаждение лимита на создание наборов.\n"
-            f"Подожди **{left} сек.** и отправь ссылку снова (не запускай раньше, иначе таймер сбросится).",
+            f"⛔️ Охлаждение лимита Telegram: подожди **{left} сек.** и отправь ссылку снова.",
             parse_mode="Markdown",
         )
         return
@@ -877,7 +856,7 @@ async def run_pack_job(message: Message, bot: Bot, pack_kind: str, pack_name: st
     except Exception as e:
         logger.exception("Unhandled error in process_sticker_pack")
         try:
-            await message.answer(f"❌ Произошла ошибка при сборке: `{e}`", parse_mode="Markdown")
+            await message.answer(f"❌ Ошибка при сборке: `{e}`", parse_mode="Markdown")
         except Exception:
             pass
     finally:
@@ -901,8 +880,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
     except FloodAbort as fa:
         USER_COOLDOWN_UNTIL[user_id] = time.monotonic() + fa.wait_sec + 30
         await status.update(
-            f"⛔️ Telegram заблокировал запросы на **{fa.wait_sec} сек.**\n"
-            f"Остановил цикл, чтобы таймер не сбрасывался. Попробуй через **{fa.wait_sec + 30} сек.**",
+            f"⛔️ Лимит Telegram на **{fa.wait_sec} сек.** Попробуй через **{fa.wait_sec + 30} сек.**",
             force=True,
         )
         return
@@ -932,12 +910,9 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
         if st.thumbnail:
             thumb_bytes = await download_file_safe(bot, st.thumbnail.file_id, dl_sem)
 
-        if st.is_animated and not thumb_bytes:
+        if st.is_animated:
             raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
         elif not thumb_bytes:
-            raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
-
-        if st.is_animated and not raw_bytes:
             raw_bytes = await download_file_safe(bot, st.file_id, dl_sem)
 
         tgs_meta = (
@@ -1093,9 +1068,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
         cooldown = max(fa.wait_sec + 60, 360)
         USER_COOLDOWN_UNTIL[user_id] = time.monotonic() + cooldown
         await status.update(
-            f"⛔️ Telegram заблокировал создание наборов (`RetryAfter {fa.wait_sec}s`).\n"
-            f"Чтобы не уходить в вечный цикл, я остановил попытки.\n"
-            f"Подожди **{cooldown // 60} мин.** (не отправляй ссылки раньше!) и попробуй снова.",
+            f"⛔️ Лимит Telegram (`RetryAfter {fa.wait_sec}s`). Остановил попытки. Подожди **{cooldown // 60} мин.**",
             force=True,
         )
         return
@@ -1141,9 +1114,8 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             cooldown = max(fa.wait_sec + 60, 360)
             USER_COOLDOWN_UNTIL[user_id] = time.monotonic() + cooldown
             await status.update(
-                f"⚠️ Telegram включил жёсткий лимит на добавление ({added_total} из {total} шт.).\n"
-                f"Остановил сборку, чтобы не зацикливаться. Частично готовый набор доступен по ссылке:\n"
-                f"{final_url}\n\nНовую попытку запускай не раньше чем через **{cooldown // 60} мин.**",
+                f"⚠️ Лимит Telegram ({added_total}/{total} шт.). Остановил сборку, чтобы не зацикливаться:\n"
+                f"{final_url}\n\nПопробуй снова через **{cooldown // 60} мин.**",
                 force=True,
             )
             return
