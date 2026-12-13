@@ -17,7 +17,7 @@ from aiohttp import web
 from PIL import Image, ImageDraw
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandStart, Command
 from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
 from aiogram.types import Message, InputSticker, BufferedInputFile
 
@@ -55,7 +55,8 @@ if extra_ids:
             ALLOWED_USER_IDS.add(int(part))
 
 RENDER_SEM = asyncio.Semaphore(2)
-ACTIVE_USERS: set[int] = set()
+ACTIVE_TASKS: Dict[int, asyncio.Task] = {}
+USER_COOLDOWN_UNTIL: Dict[int, float] = {}
 
 DIGIT_KEYCAPS = {
     "0": "0\ufe0f\u20e3",
@@ -593,14 +594,14 @@ async def analyze_batch(
 
 async def download_file_safe(bot: Bot, file_id: str, sem: asyncio.Semaphore) -> bytes:
     async with sem:
-        for attempt in range(5):
+        for attempt in range(4):
             try:
                 f_info = await asyncio.wait_for(bot.get_file(file_id), timeout=12.0)
                 buf = io.BytesIO()
                 await asyncio.wait_for(bot.download_file(f_info.file_path, buf), timeout=18.0)
                 return buf.getvalue()
             except TelegramRetryAfter as e:
-                await asyncio.sleep(int(e.retry_after) + 1.5)
+                await asyncio.sleep(int(e.retry_after) + 2.0)
             except Exception:
                 await asyncio.sleep(0.5 * (attempt + 1))
         return b""
@@ -616,24 +617,31 @@ class StatusUpdater:
         if text == self.last_text:
             return
         now = time.monotonic()
-        if not force and (now - self.last_ts) < 5.0:
+        if not force and (now - self.last_ts) < 6.0:
             return
         try:
             await self.msg.edit_text(text, parse_mode="Markdown")
             self.last_text = text
             self.last_ts = now
         except TelegramRetryAfter as e:
-            self.last_ts = now + int(e.retry_after) + 1.0
+            self.last_ts = now + int(e.retry_after) + 2.0
         except Exception:
             pass
+
+
+class FloodAbort(Exception):
+    def __init__(self, wait_sec: int, stage: str):
+        self.wait_sec = wait_sec
+        self.stage = stage
+        super().__init__(f"FloodWait {wait_sec}s on {stage}")
 
 
 async def sleep_with_countdown(status: StatusUpdater, total_sec: int, stage_text: str):
     remaining = max(1, int(total_sec))
     while remaining > 0:
         await status.update(
-            f"⏳ Лимит Telegram ({remaining} сек.) на этапе: {stage_text}.\n"
-            f"Жду окончания таймера и продолжаю автоматически...",
+            f"⏳ Пауза из-за лимита Telegram: осталось **{remaining} сек.** ({stage_text}).\n"
+            f"Ничего не отправляй, я жду таймер... (отмена: /stop)",
             force=True,
         )
         step = min(15, remaining)
@@ -641,20 +649,26 @@ async def sleep_with_countdown(status: StatusUpdater, total_sec: int, stage_text
         remaining -= step
 
 
-async def call_telegram_with_retry(
+async def call_telegram_smart(
     coro_factory,
     status: StatusUpdater,
     stage_text: str,
-    timeout_sec: float = 40.0,
-    max_network_attempts: int = 10,
+    timeout_sec: float = 35.0,
+    max_flood_waits: int = 2,
+    max_network_attempts: int = 5,
 ):
+    flood_count = 0
     net_attempt = 0
     while True:
         try:
             return await asyncio.wait_for(coro_factory(), timeout=timeout_sec)
         except TelegramRetryAfter as e:
-            wait_sec = int(e.retry_after) + 2
-            logger.warning(f"FloodWait ({wait_sec}s) on '{stage_text}'")
+            flood_count += 1
+            raw_wait = int(e.retry_after)
+            logger.warning(f"FloodWait #{flood_count} ({raw_wait}s) on '{stage_text}'")
+            if flood_count > max_flood_waits:
+                raise FloodAbort(raw_wait, stage_text)
+            wait_sec = raw_wait + 20
             await sleep_with_countdown(status, wait_sec, stage_text)
         except TelegramBadRequest:
             raise
@@ -663,20 +677,24 @@ async def call_telegram_with_retry(
             logger.warning(f"Timeout on '{stage_text}', attempt {net_attempt}/{max_network_attempts}")
             if net_attempt >= max_network_attempts:
                 raise
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(2.5)
         except Exception as e:
             err_str = str(e)
             m = re.search(r"retry after (\d+)", err_str, re.IGNORECASE)
             if m:
-                wait_sec = int(m.group(1)) + 2
-                logger.warning(f"Flood control ({wait_sec}s) on '{stage_text}'")
+                flood_count += 1
+                raw_wait = int(m.group(1))
+                logger.warning(f"Flood control #{flood_count} ({raw_wait}s) on '{stage_text}'")
+                if flood_count > max_flood_waits:
+                    raise FloodAbort(raw_wait, stage_text)
+                wait_sec = raw_wait + 20
                 await sleep_with_countdown(status, wait_sec, stage_text)
                 continue
             net_attempt += 1
             logger.warning(f"Error '{err_str}' on '{stage_text}', attempt {net_attempt}/{max_network_attempts}")
             if net_attempt >= max_network_attempts:
                 raise
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(2.5)
 
 
 dp = Dispatcher()
@@ -693,9 +711,23 @@ async def cmd_start(message: Message):
         return
     await message.answer(
         "Привет! Пришли ссылку на набор эмодзи или стикеров (`t.me/addemoji/...` или `t.me/addstickers/...`).\n"
-        "Я соберу клон набора и подберу по 1–2 точных стандартных эмодзи для подсказок к каждой иконке!",
+        "Я соберу клон набора и подберу по 1–2 точных стандартных эмодзи для подсказок к каждой иконке!\n"
+        "Для отмены текущей сборки: /stop",
         parse_mode="Markdown",
     )
+
+
+@dp.message(Command("stop"))
+async def cmd_stop(message: Message):
+    user_id = message.from_user.id
+    if not is_allowed(user_id):
+        return
+    task = ACTIVE_TASKS.get(user_id)
+    if task and not task.done():
+        task.cancel()
+        await message.answer("🛑 Текущая сборка отменена.")
+    else:
+        await message.answer("Сейчас нет активной сборки.")
 
 
 @dp.message(F.text)
@@ -714,13 +746,32 @@ async def handle_link(message: Message, bot: Bot):
         )
         return
 
-    if user_id in ACTIVE_USERS:
-        await message.answer("⏳ Предыдущий набор ещё собирается. Дождись завершения.")
+    now = time.monotonic()
+    cd_until = USER_COOLDOWN_UNTIL.get(user_id, 0.0)
+    if now < cd_until:
+        left = int(cd_until - now)
+        await message.answer(
+            f"⛔️ Telegram ещё держит охлаждение лимита на создание наборов.\n"
+            f"Подожди **{left} сек.** и отправь ссылку снова (не запускай раньше, иначе таймер сбросится).",
+            parse_mode="Markdown",
+        )
         return
 
-    ACTIVE_USERS.add(user_id)
+    existing = ACTIVE_TASKS.get(user_id)
+    if existing and not existing.done():
+        await message.answer("⏳ Предыдущий набор ещё собирается. Дождись завершения или нажми /stop.")
+        return
+
+    task = asyncio.create_task(run_pack_job(message, bot, m.group(1), m.group(2)))
+    ACTIVE_TASKS[user_id] = task
+
+
+async def run_pack_job(message: Message, bot: Bot, pack_kind: str, pack_name: str):
+    user_id = message.from_user.id
     try:
-        await process_sticker_pack(message, bot, m.group(1), m.group(2))
+        await process_sticker_pack(message, bot, pack_kind, pack_name)
+    except asyncio.CancelledError:
+        logger.info(f"Job cancelled for user {user_id}")
     except Exception as e:
         logger.exception("Unhandled error in process_sticker_pack")
         try:
@@ -728,21 +779,31 @@ async def handle_link(message: Message, bot: Bot):
         except Exception:
             pass
     finally:
-        ACTIVE_USERS.discard(user_id)
+        ACTIVE_TASKS.pop(user_id, None)
         gc.collect()
 
 
 async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_name: str):
+    user_id = message.from_user.id
     raw_status = await message.answer("⏳ Получаю информацию о наборе...")
     status = StatusUpdater(raw_status)
 
     try:
-        sticker_set = await call_telegram_with_retry(
+        sticker_set = await call_telegram_smart(
             lambda: bot.get_sticker_set(pack_name),
             status=status,
             stage_text="загрузка информации о наборе",
             timeout_sec=25.0,
+            max_flood_waits=2,
         )
+    except FloodAbort as fa:
+        USER_COOLDOWN_UNTIL[user_id] = time.monotonic() + fa.wait_sec + 30
+        await status.update(
+            f"⛔️ Telegram заблокировал запросы на **{fa.wait_sec} сек.**\n"
+            f"Остановил цикл, чтобы таймер не сбрасывался. Попробуй через **{fa.wait_sec + 30} сек.**",
+            force=True,
+        )
+        return
     except Exception as e:
         await status.update(f"❌ Не удалось получить набор: `{e}`", force=True)
         return
@@ -787,9 +848,6 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
                 tb = await download_file_safe(bot, st.thumbnail.file_id, dl_sem)
                 if tb:
                     preview_img = await render_preview_async(b"", tb, False, False)
-
-        if not st.is_animated:
-            raw_bytes = b""
 
         done_count += 1
         if done_count % 15 == 0 or done_count == total:
@@ -860,7 +918,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
         else "regular"
     )
 
-    def make_input_sticker(it: Dict) -> InputSticker:
+    def make_input_sticker(it: Dict, force_upload: bool = False) -> InputSticker:
         st = it["sticker"]
         if st.is_animated:
             fmt = "animated"
@@ -873,67 +931,121 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             ext = "webp"
 
         emojis = assigned.get(it["idx"], random.choice(DIVERSE_FALLBACK_POOLS))[:2]
-        sticker_source = (
-            BufferedInputFile(it["raw_bytes"], filename=f"item_{it['idx']}.{ext}")
-            if it["raw_bytes"]
-            else st.file_id
-        )
+        if force_upload and it["raw_bytes"]:
+            sticker_source = BufferedInputFile(it["raw_bytes"], filename=f"item_{it['idx']}.{ext}")
+        else:
+            sticker_source = st.file_id
+
         return InputSticker(
             sticker=sticker_source,
             format=fmt,
             emoji_list=emojis,
         )
 
-    first_batch = [make_input_sticker(it) for it in items_data[:50]]
+    async def ensure_raw_bytes(it: Dict):
+        if not it["raw_bytes"]:
+            it["raw_bytes"] = await download_file_safe(bot, it["sticker"].file_id, dl_sem)
+
+    first_item = items_data[0]
     try:
-        await call_telegram_with_retry(
-            lambda: bot.create_new_sticker_set(
-                user_id=message.from_user.id,
-                name=new_short_name,
-                title=new_title,
-                stickers=first_batch,
-                sticker_type=sticker_type,
-            ),
-            status=status,
-            stage_text="создание набора (первые 50 шт.)",
-            timeout_sec=50.0,
+        try:
+            await call_telegram_smart(
+                lambda: bot.create_new_sticker_set(
+                    user_id=user_id,
+                    name=new_short_name,
+                    title=new_title,
+                    stickers=[make_input_sticker(first_item, force_upload=False)],
+                    sticker_type=sticker_type,
+                ),
+                status=status,
+                stage_text="создание набора",
+                timeout_sec=35.0,
+                max_flood_waits=1,
+            )
+        except TelegramBadRequest:
+            await ensure_raw_bytes(first_item)
+            await call_telegram_smart(
+                lambda: bot.create_new_sticker_set(
+                    user_id=user_id,
+                    name=new_short_name,
+                    title=new_title,
+                    stickers=[make_input_sticker(first_item, force_upload=True)],
+                    sticker_type=sticker_type,
+                ),
+                status=status,
+                stage_text="создание набора (файлом)",
+                timeout_sec=35.0,
+                max_flood_waits=1,
+            )
+    except FloodAbort as fa:
+        cooldown = max(fa.wait_sec + 60, 360)
+        USER_COOLDOWN_UNTIL[user_id] = time.monotonic() + cooldown
+        await status.update(
+            f"⛔️ Telegram заблокировал создание наборов (`RetryAfter {fa.wait_sec}s`).\n"
+            f"Чтобы не уходить в вечный цикл, я остановил попытки.\n"
+            f"Подожди **{cooldown // 60} мин.** (не отправляй ссылки раньше!) и попробуй снова.",
+            force=True,
         )
+        return
     except Exception as e:
         await status.update(f"❌ Не удалось создать набор: `{e}`", force=True)
         return
 
-    for it in items_data[:50]:
-        it["raw_bytes"] = b""
-    gc.collect()
+    first_item["raw_bytes"] = b""
+    added_total = 1
+    link_prefix = "addemoji" if sticker_type == "custom_emoji" else "addstickers"
+    final_url = f"https://t.me/{link_prefix}/{new_short_name}"
 
-    added_total = min(50, total)
-    if total > 50:
-        for idx in range(50, total):
-            inp = make_input_sticker(items_data[idx])
+    for idx in range(1, total):
+        it = items_data[idx]
+        try:
             try:
-                await call_telegram_with_retry(
-                    lambda s=inp: bot.add_sticker_to_set(
-                        user_id=message.from_user.id,
+                await call_telegram_smart(
+                    lambda s=make_input_sticker(it, force_upload=False): bot.add_sticker_to_set(
+                        user_id=user_id,
                         name=new_short_name,
                         sticker=s,
                     ),
                     status=status,
                     stage_text=f"добавление {idx + 1}/{total}",
                     timeout_sec=30.0,
+                    max_flood_waits=2,
                 )
-                added_total += 1
-            except TelegramBadRequest as e:
-                logger.warning(f"Skip item #{idx + 1} due to BadRequest: {e}")
-            except Exception as e:
-                logger.error(f"Failed item #{idx + 1}: {e}")
+            except TelegramBadRequest:
+                await ensure_raw_bytes(it)
+                await call_telegram_smart(
+                    lambda s=make_input_sticker(it, force_upload=True): bot.add_sticker_to_set(
+                        user_id=user_id,
+                        name=new_short_name,
+                        sticker=s,
+                    ),
+                    status=status,
+                    stage_text=f"добавление {idx + 1}/{total} (файлом)",
+                    timeout_sec=30.0,
+                    max_flood_waits=2,
+                )
+            added_total += 1
+        except FloodAbort as fa:
+            cooldown = max(fa.wait_sec + 60, 360)
+            USER_COOLDOWN_UNTIL[user_id] = time.monotonic() + cooldown
+            await status.update(
+                f"⚠️ Telegram включил жёсткий лимит на добавление ({added_total} из {total} шт.).\n"
+                f"Остановил сборку, чтобы не зацикливаться. Частично готовый набор доступен по ссылке:\n"
+                f"{final_url}\n\nНовую попытку запускай не раньше чем через **{cooldown // 60} мин.**",
+                force=True,
+            )
+            return
+        except TelegramBadRequest as e:
+            logger.warning(f"Skip item #{idx + 1} due to BadRequest: {e}")
+        except Exception as e:
+            logger.error(f"Failed item #{idx + 1}: {e}")
 
-            items_data[idx]["raw_bytes"] = b""
-            await asyncio.sleep(1.1)
-            if (idx + 1) % 5 == 0 or (idx + 1) == total:
-                await status.update(f"📦 Добавлено в набор: **{added_total} / {total}**...")
+        it["raw_bytes"] = b""
+        await asyncio.sleep(1.5)
+        if (idx + 1) % 5 == 0 or (idx + 1) == total:
+            await status.update(f"📦 Добавлено в набор: **{added_total} / {total}**...")
+            gc.collect()
 
-    link_prefix = "addemoji" if sticker_type == "custom_emoji" else "addstickers"
-    final_url = f"https://t.me/{link_prefix}/{new_short_name}"
     await status.update(
         f"✅ Готово! Набор **«{new_title}»** ({added_total} шт.) собран:\n{final_url}",
         force=True,
