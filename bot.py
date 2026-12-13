@@ -16,6 +16,7 @@ import aiohttp
 from aiohttp import web
 from PIL import Image, ImageDraw
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.filters import CommandStart
 from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
 from aiogram.types import Message, InputSticker, BufferedInputFile
@@ -34,7 +35,11 @@ try:
 except Exception:
     HAS_WEBM_RENDER = False
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    force=True,
+)
 logger = logging.getLogger("podbor4ik")
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
@@ -49,7 +54,7 @@ if extra_ids:
         if part.isdigit():
             ALLOWED_USER_IDS.add(int(part))
 
-RENDER_SEM = asyncio.Semaphore(3)
+RENDER_SEM = asyncio.Semaphore(2)
 ACTIVE_USERS: set[int] = set()
 
 DIGIT_KEYCAPS = {
@@ -263,7 +268,7 @@ def _sync_render_webm_frame(raw_bytes: bytes) -> Optional[Image.Image]:
             frames = []
             for i, frame in enumerate(container.decode(video=0)):
                 frames.append(frame)
-                if i >= 8:
+                if i >= 6:
                     break
             if not frames:
                 return None
@@ -363,7 +368,7 @@ def _sync_build_grid_image(items: List[Tuple[int, Optional[Image.Image]]]) -> Op
         canvas.paste(im, (x0, y0))
         draw.text((x0 + 4, r * cell_h + 5), f"#{idx}", fill=(255, 255, 255))
     buf = io.BytesIO()
-    canvas.save(buf, format="JPEG", quality=82)
+    canvas.save(buf, format="JPEG", quality=80)
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
@@ -413,8 +418,6 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
                 json=payload,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
-                if resp.status == 429:
-                    continue
                 if resp.status != 200:
                     continue
                 data = await resp.json()
@@ -449,8 +452,6 @@ async def query_groq(session: aiohttp.ClientSession, prompt: str) -> Dict[int, L
                 json=payload,
                 timeout=aiohttp.ClientTimeout(total=12),
             ) as resp:
-                if resp.status == 429:
-                    continue
                 if resp.status != 200:
                     continue
                 data = await resp.json()
@@ -562,7 +563,7 @@ async def analyze_batch(
 
         res = {}
         try:
-            res = await asyncio.wait_for(query_openrouter(session, prompt, b64_grid), timeout=35.0)
+            res = await asyncio.wait_for(query_openrouter(session, prompt, b64_grid), timeout=30.0)
         except Exception:
             res = {}
 
@@ -574,7 +575,7 @@ async def analyze_batch(
                 "Формат строго: #N: 🔒 🛡\n\n" + "\n".join(miss_lines)
             )
             try:
-                groq_res = await asyncio.wait_for(query_groq(session, groq_prompt), timeout=20.0)
+                groq_res = await asyncio.wait_for(query_groq(session, groq_prompt), timeout=18.0)
                 for k, v in groq_res.items():
                     if len(v) >= 1:
                         res[k] = v[:2]
@@ -592,16 +593,16 @@ async def analyze_batch(
 
 async def download_file_safe(bot: Bot, file_id: str, sem: asyncio.Semaphore) -> bytes:
     async with sem:
-        for attempt in range(3):
+        for attempt in range(5):
             try:
-                f_info = await asyncio.wait_for(bot.get_file(file_id), timeout=10.0)
+                f_info = await asyncio.wait_for(bot.get_file(file_id), timeout=12.0)
                 buf = io.BytesIO()
-                await asyncio.wait_for(bot.download_file(f_info.file_path, buf), timeout=15.0)
+                await asyncio.wait_for(bot.download_file(f_info.file_path, buf), timeout=18.0)
                 return buf.getvalue()
             except TelegramRetryAfter as e:
-                await asyncio.sleep(int(e.retry_after) + 1.0)
+                await asyncio.sleep(int(e.retry_after) + 1.5)
             except Exception:
-                await asyncio.sleep(0.3 * (attempt + 1))
+                await asyncio.sleep(0.5 * (attempt + 1))
         return b""
 
 
@@ -615,14 +616,14 @@ class StatusUpdater:
         if text == self.last_text:
             return
         now = time.monotonic()
-        if not force and (now - self.last_ts) < 4.0:
+        if not force and (now - self.last_ts) < 5.0:
             return
         try:
             await self.msg.edit_text(text, parse_mode="Markdown")
             self.last_text = text
             self.last_ts = now
         except TelegramRetryAfter as e:
-            self.last_ts = now + int(e.retry_after)
+            self.last_ts = now + int(e.retry_after) + 1.0
         except Exception:
             pass
 
@@ -632,10 +633,10 @@ async def sleep_with_countdown(status: StatusUpdater, total_sec: int, stage_text
     while remaining > 0:
         await status.update(
             f"⏳ Лимит Telegram ({remaining} сек.) на этапе: {stage_text}.\n"
-            f"Автоматически продолжу сразу после таймера...",
+            f"Жду окончания таймера и продолжаю автоматически...",
             force=True,
         )
-        step = min(10, remaining)
+        step = min(15, remaining)
         await asyncio.sleep(step)
         remaining -= step
 
@@ -644,35 +645,38 @@ async def call_telegram_with_retry(
     coro_factory,
     status: StatusUpdater,
     stage_text: str,
-    timeout_sec: float = 35.0,
-    max_attempts: int = 8,
+    timeout_sec: float = 40.0,
+    max_network_attempts: int = 10,
 ):
-    for attempt in range(1, max_attempts + 1):
+    net_attempt = 0
+    while True:
         try:
             return await asyncio.wait_for(coro_factory(), timeout=timeout_sec)
         except TelegramRetryAfter as e:
             wait_sec = int(e.retry_after) + 2
-            logger.warning(f"FloodWait ({wait_sec}s) on '{stage_text}', attempt {attempt}/{max_attempts}")
+            logger.warning(f"FloodWait ({wait_sec}s) on '{stage_text}'")
             await sleep_with_countdown(status, wait_sec, stage_text)
         except TelegramBadRequest:
             raise
         except asyncio.TimeoutError:
-            logger.warning(f"Timeout on '{stage_text}', attempt {attempt}/{max_attempts}")
-            if attempt == max_attempts:
+            net_attempt += 1
+            logger.warning(f"Timeout on '{stage_text}', attempt {net_attempt}/{max_network_attempts}")
+            if net_attempt >= max_network_attempts:
                 raise
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(2.0)
         except Exception as e:
             err_str = str(e)
             m = re.search(r"retry after (\d+)", err_str, re.IGNORECASE)
             if m:
                 wait_sec = int(m.group(1)) + 2
-                logger.warning(f"Flood control ({wait_sec}s) on '{stage_text}', attempt {attempt}/{max_attempts}")
+                logger.warning(f"Flood control ({wait_sec}s) on '{stage_text}'")
                 await sleep_with_countdown(status, wait_sec, stage_text)
                 continue
-            if attempt == max_attempts:
+            net_attempt += 1
+            logger.warning(f"Error '{err_str}' on '{stage_text}', attempt {net_attempt}/{max_network_attempts}")
+            if net_attempt >= max_network_attempts:
                 raise
-            await asyncio.sleep(1.5)
-    raise RuntimeError(f"Не удалось выполнить операцию: {stage_text}")
+            await asyncio.sleep(2.0)
 
 
 dp = Dispatcher()
@@ -717,6 +721,12 @@ async def handle_link(message: Message, bot: Bot):
     ACTIVE_USERS.add(user_id)
     try:
         await process_sticker_pack(message, bot, m.group(1), m.group(2))
+    except Exception as e:
+        logger.exception("Unhandled error in process_sticker_pack")
+        try:
+            await message.answer(f"❌ Произошла ошибка при сборке: `{e}`", parse_mode="Markdown")
+        except Exception:
+            pass
     finally:
         ACTIVE_USERS.discard(user_id)
         gc.collect()
@@ -731,7 +741,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             lambda: bot.get_sticker_set(pack_name),
             status=status,
             stage_text="загрузка информации о наборе",
-            timeout_sec=20.0,
+            timeout_sec=25.0,
         )
     except Exception as e:
         await status.update(f"❌ Не удалось получить набор: `{e}`", force=True)
@@ -748,7 +758,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
 
     await status.update(f"📥 Загружаю и анализирую превью ({total} шт.)...", force=True)
 
-    dl_sem = asyncio.Semaphore(10)
+    dl_sem = asyncio.Semaphore(6)
     done_count = 0
 
     async def prepare_item(idx: int, st) -> Dict:
@@ -782,7 +792,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             raw_bytes = b""
 
         done_count += 1
-        if done_count % 20 == 0 or done_count == total:
+        if done_count % 15 == 0 or done_count == total:
             await status.update(f"📥 Подготовлено: **{done_count} / {total}**...")
 
         return {
@@ -795,8 +805,17 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             "strict": strict,
         }
 
-    tasks = [prepare_item(i, st) for i, st in enumerate(stickers, start=1)]
-    items_data = await asyncio.gather(*tasks)
+    items_data: List[Dict] = []
+    chunk_size = 15
+    for start in range(0, total, chunk_size):
+        chunk = stickers[start:start + chunk_size]
+        chunk_tasks = [
+            prepare_item(start + offset + 1, st)
+            for offset, st in enumerate(chunk)
+        ]
+        chunk_results = await asyncio.gather(*chunk_tasks)
+        items_data.extend(chunk_results)
+        gc.collect()
 
     assigned: Dict[int, List[str]] = {}
     need_ai: List[Dict] = []
@@ -812,7 +831,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             f"🧠 Нейросеть подбирает подсказки для {len(need_ai)} из {total} иконок...",
             force=True,
         )
-        ai_sem = asyncio.Semaphore(4)
+        ai_sem = asyncio.Semaphore(3)
         batch_size = 16
         batches = [need_ai[start:start + batch_size] for start in range(0, len(need_ai), batch_size)]
 
@@ -876,8 +895,8 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
                 sticker_type=sticker_type,
             ),
             status=status,
-            stage_text="создание набора",
-            timeout_sec=45.0,
+            stage_text="создание набора (первые 50 шт.)",
+            timeout_sec=50.0,
         )
     except Exception as e:
         await status.update(f"❌ Не удалось создать набор: `{e}`", force=True)
@@ -885,6 +904,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
 
     for it in items_data[:50]:
         it["raw_bytes"] = b""
+    gc.collect()
 
     added_total = min(50, total)
     if total > 50:
@@ -899,7 +919,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
                     ),
                     status=status,
                     stage_text=f"добавление {idx + 1}/{total}",
-                    timeout_sec=25.0,
+                    timeout_sec=30.0,
                 )
                 added_total += 1
             except TelegramBadRequest as e:
@@ -908,8 +928,8 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
                 logger.error(f"Failed item #{idx + 1}: {e}")
 
             items_data[idx]["raw_bytes"] = b""
-            await asyncio.sleep(0.35)
-            if (idx + 1) % 10 == 0 or (idx + 1) == total:
+            await asyncio.sleep(1.1)
+            if (idx + 1) % 5 == 0 or (idx + 1) == total:
                 await status.update(f"📦 Добавлено в набор: **{added_total} / {total}**...")
 
     link_prefix = "addemoji" if sticker_type == "custom_emoji" else "addstickers"
@@ -933,7 +953,7 @@ async def self_ping_loop():
                     pass
             except Exception:
                 pass
-            await asyncio.sleep(600)
+            await asyncio.sleep(300)
 
 
 async def main():
@@ -943,17 +963,20 @@ async def main():
     app = web.Application()
     app.router.add_get("/", handle_health)
     app.router.add_get("/health", handle_health)
+    app.router.add_route("HEAD", "/", handle_health)
+    app.router.add_route("HEAD", "/health", handle_health)
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.environ.get("PORT", 10000))
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
 
-    bot = Bot(token=BOT_TOKEN)
+    session = AiohttpSession(timeout=60)
+    bot = Bot(token=BOT_TOKEN, session=session)
     await bot.delete_webhook(drop_pending_updates=True)
     asyncio.create_task(self_ping_loop())
     logger.info("Podbor4ik started successfully!")
-    await dp.start_polling(bot)
+    await dp.start_polling(bot, handle_signals=False)
 
 
 if __name__ == "__main__":
