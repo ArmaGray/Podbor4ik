@@ -48,6 +48,9 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 RENDER_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://podbor4ik.onrender.com").strip()
 
+# Интервал между назначением/добавлением каждого эмодзи в набор (в секундах)
+ASSIGN_INTERVAL_SEC = 2.0
+
 ALLOWED_USER_IDS = {473133388, 6829293240}
 extra_ids = os.environ.get("ALLOWED_USER_ID", "").strip()
 if extra_ids:
@@ -379,7 +382,7 @@ def _sync_build_grid_image(items: List[Tuple[int, Optional[Image.Image]]]) -> Op
 def parse_numbered_emojis(text: str) -> Dict[int, List[str]]:
     result = {}
     for line in text.splitlines():
-        m = re.match(r"^\s*[*\-•]?\s*#?(\d+)\s*[:\-\)\.\|]\s*(.+)$", line.strip())
+        m = re.match(r"^\s*[*-•]?\s*#?(\d+)\s*[:\-\)\.\|]\s*(.+)$", line.strip())
         if m:
             idx = int(m.group(1))
             ems = format_emoji_list(extract_emojis_from_text(m.group(2)), min_count=1, max_count=2)
@@ -701,6 +704,8 @@ async def analyze_batch(
                 stats["fallback"] += 1
             else:
                 res[idx] = res[idx][:2]
+
+        await asyncio.sleep(ASSIGN_INTERVAL_SEC)
         return res
 
 
@@ -711,6 +716,7 @@ async def download_file_safe(bot: Bot, file_id: str, sem: asyncio.Semaphore) -> 
                 f_info = await asyncio.wait_for(bot.get_file(file_id), timeout=12.0)
                 buf = io.BytesIO()
                 await asyncio.wait_for(bot.download_file(f_info.file_path, buf), timeout=18.0)
+                await asyncio.sleep(0.25)
                 return buf.getvalue()
             except TelegramRetryAfter as e:
                 await asyncio.sleep(int(e.retry_after) + 2.0)
@@ -826,6 +832,7 @@ async def cmd_start(message: Message):
     await message.answer(
         f"Привет! Пришли ссылку на набор (`t.me/addemoji/...` или `t.me/addstickers/...`).\n"
         f"Подключённые нейросети: **{keys_str}**\n"
+        f"Интервал назначения: **{ASSIGN_INTERVAL_SEC:.0f} сек.** на эмодзи\n"
         f"Отмена текущей сборки: /stop",
         parse_mode="Markdown",
     )
@@ -931,7 +938,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
 
     await status.update(f"📥 Загружаю и рендерю превью ({total} шт.)...", force=True)
 
-    dl_sem = asyncio.Semaphore(6)
+    dl_sem = asyncio.Semaphore(2)
     done_count = 0
 
     async def prepare_item(idx: int, st) -> Dict:
@@ -1005,7 +1012,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             f"🧠 Нейросеть анализирует картинки ({rendered_ok}/{len(need_ai)} превью)...",
             force=True,
         )
-        ai_sem = asyncio.Semaphore(2)
+        ai_sem = asyncio.Semaphore(1)
         batch_size = 12
         batches = [need_ai[start:start + batch_size] for start in range(0, len(need_ai), batch_size)]
 
@@ -1019,9 +1026,10 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
         it["preview"] = None
     gc.collect()
 
+    est_sec = int(total * ASSIGN_INTERVAL_SEC)
     err_note = f" | Причина резерва: `{', '.join(errors_log[:3])}`" if errors_log and ai_stats["ai_vision"] == 0 else ""
     await status.update(
-        f"📦 Выпускаю клон набора ({total} шт.)...\n"
+        f"📦 Выпускаю клон набора ({total} шт., ~{est_sec} сек. с интервалом {ASSIGN_INTERVAL_SEC:.0f}с)...\n"
         f"_(Распознано по картинкам: {ai_stats['ai_vision']}, резерв: {ai_stats['fallback']}{err_note})_",
         force=True,
     )
@@ -1115,6 +1123,9 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
     link_prefix = "addemoji" if sticker_type == "custom_emoji" else "addstickers"
     final_url = f"https://t.me/{link_prefix}/{new_short_name}"
 
+    if total > 1:
+        await asyncio.sleep(ASSIGN_INTERVAL_SEC)
+
     for idx in range(1, total):
         it = items_data[idx]
         try:
@@ -1159,7 +1170,8 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             logger.error(f"Failed item #{idx + 1}: {e}")
 
         it["raw_bytes"] = b""
-        await asyncio.sleep(1.5)
+        if idx < total - 1:
+            await asyncio.sleep(ASSIGN_INTERVAL_SEC)
         if (idx + 1) % 5 == 0 or (idx + 1) == total:
             await status.update(f"📦 Добавлено в набор: **{added_total} / {total}**...")
             gc.collect()
