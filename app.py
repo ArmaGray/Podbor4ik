@@ -417,9 +417,13 @@ def _sync_build_grid_image(items: List[Tuple[int, Optional[Image.Image]]]) -> Op
 def parse_numbered_emojis(text: str) -> Dict[int, List[str]]:
     if not isinstance(text, str) or not text.strip():
         return {}
+    # Убираем теги размышлений, если модель их вывела
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     result = {}
     for line in text.splitlines():
-        m = re.match(r"^\s*[*-•]?\s*#?(\d+)\s*[:\-\)\.\|]\s*(.+)$", line.strip())
+        # Поддерживаем форматы: "#1: 😂", "1. 😂", "**#1**: 😂", "- 1) 😂", "1 | 😂"
+        clean_line = line.replace("*", "").replace("`", "").strip()
+        m = re.match(r"^[\-•>]?\s*#?(\d+)\s*[:\-\)\.\|\=\—\–]\s*(.+)$", clean_line)
         if m:
             idx = int(m.group(1))
             ems = format_emoji_list(extract_emojis_from_text(m.group(2)), min_count=1, max_count=2)
@@ -445,7 +449,7 @@ async def query_gemini_direct(session: aiohttp.ClientSession, prompt: str, b64_i
             })
         payload = {
             "contents": [{"parts": parts}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 700},
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 900},
         }
         try:
             async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=22)) as resp:
@@ -501,7 +505,7 @@ async def query_groq_vision(session: aiohttp.ClientSession, prompt: str, b64_img
                 ],
             }],
             "temperature": 0.2,
-            "max_tokens": 700,
+            "max_tokens": 900,
         }
         try:
             async with session.post(
@@ -529,12 +533,13 @@ async def query_groq_vision(session: aiohttp.ClientSession, prompt: str, b64_img
 async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img: Optional[str]) -> Tuple[Dict[int, List[str]], str]:
     if not OPENROUTER_API_KEY:
         return {}, "no_key"
+    # Актуальные бесплатные мультимодальные (Vision) модели OpenRouter (декабрь 2026)
     vision_models = [
-        "google/gemma-3-27b-it:free",
-        "google/gemma-3-12b-it:free",
-        "qwen/qwen-2.5-vl-7b-instruct:free",
-        "mistralai/mistral-small-3.1-24b-instruct:free",
-        "nvidia/nemotron-nano-12b-v2-vl:free",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "meta/muse-ember-1.1:free",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
         "openrouter/free",
     ]
     headers = {
@@ -555,17 +560,17 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
             "model": model,
             "messages": [{"role": "user", "content": content}],
             "temperature": 0.2,
-            "max_tokens": 700,
+            "max_tokens": 1200,
         }
         try:
             async with session.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers=headers,
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=22),
+                timeout=aiohttp.ClientTimeout(total=25),
             ) as resp:
                 if resp.status != 200:
-                    last_err = f"OR HTTP {resp.status}"
+                    last_err = f"OR({model.split('/')[-1][:12]}) HTTP {resp.status}"
                     continue
                 data = await resp.json(content_type=None)
                 if not isinstance(data, dict):
@@ -576,11 +581,11 @@ async def query_openrouter(session: aiohttp.ClientSession, prompt: str, b64_img:
                     last_err = f"OR {err_msg}"
                     continue
                 txt = extract_openai_message_text(data)
-                txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
                 parsed = parse_numbered_emojis(txt)
                 if parsed:
                     return parsed, "ok"
-                last_err = "OR empty/unparsed"
+                snippet = re.sub(r"\s+", " ", txt).strip()[:45]
+                last_err = f"OR({model.split('/')[-1][:10]}) empty:{snippet or 'none'}"
         except Exception as e:
             last_err = f"OR {type(e).__name__}"
             continue
@@ -613,7 +618,6 @@ async def query_groq_text(session: aiohttp.ClientSession, prompt: str) -> Dict[i
                     continue
                 data = await resp.json(content_type=None)
                 txt = extract_openai_message_text(data)
-                txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
                 parsed = parse_numbered_emojis(txt)
                 if parsed:
                     return parsed
@@ -626,8 +630,10 @@ async def query_openrouter_text(session: aiohttp.ClientSession, prompt: str) -> 
     if not OPENROUTER_API_KEY:
         return {}
     models = [
-        "google/gemma-3-27b-it:free",
-        "meta-llama/llama-3.3-70b-instruct:free",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+        "meta/muse-ember-1.1:free",
+        "z-ai/glm-5.3:free",
         "openrouter/free",
     ]
     headers = {
@@ -641,20 +647,19 @@ async def query_openrouter_text(session: aiohttp.ClientSession, prompt: str) -> 
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.2,
-            "max_tokens": 600,
+            "max_tokens": 800,
         }
         try:
             async with session.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers=headers,
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=18),
+                timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
                 if resp.status != 200:
                     continue
                 data = await resp.json(content_type=None)
                 txt = extract_openai_message_text(data)
-                txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S)
                 parsed = parse_numbered_emojis(txt)
                 if parsed:
                     return parsed
@@ -755,7 +760,7 @@ async def analyze_batch(
             "Правила:\n"
             "- Строго 1 или 2 разных стандартных Unicode-эмодзи на номер.\n"
             "- Отражай конкретную эмоцию, жест или объект каждой картинки (смех 😂, плач 😭, злость 😡, влюблённость 😍, сон 😴, испуг 😱, приветствие 👋, сердечко ❤, звёздочки ✨, собачка 🐶 и т.д.).\n"
-            "- Отвечай СТРОГО списком без пояснений:\n"
+            "- Отвечай СТРОГО списком без рассуждений и пояснений:\n"
             "#1: 😂 🤣\n"
             "#2: 😭\n\n"
             "Список:\n" + "\n".join(desc_lines)
@@ -789,7 +794,7 @@ async def analyze_batch(
             text_prompt = (
                 f"Набор стикеров Telegram: «{pack_title}».\n"
                 "Подбери 1 или 2 самых точных стандартных Unicode-эмодзи по смыслу каждого пункта (учитывай исходный эмодзи и название набора).\n"
-                "Формат строго: #N: 😂 ❤️\n\n" + "\n".join(miss_lines)
+                "Отвечай СТРОГО списком формата: #N: 😂 ❤️\n\n" + "\n".join(miss_lines)
             )
             txt_res = await query_groq_text(session, text_prompt)
             if not txt_res and OPENROUTER_API_KEY:
@@ -1115,7 +1120,7 @@ async def process_sticker_pack(message: Message, bot: Bot, pack_kind: str, pack_
             force=True,
         )
         ai_sem = asyncio.Semaphore(1)
-        batch_size = 8
+        batch_size = 6
         batches = [need_ai[start:start + batch_size] for start in range(0, len(need_ai), batch_size)]
 
         async with aiohttp.ClientSession() as session:
